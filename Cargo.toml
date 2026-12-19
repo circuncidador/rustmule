@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/ed2k-proto", "crates/rustmule-core", "crates/rustmuled"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/your-user/rustmule"
+
+[workspace.dependencies]
+ed2k-proto = { path = "crates/ed2k-proto" }
+rustmule-core = { path = "crates/rustmule-core" }
+
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
+flate2 = "1"
+futures = "0.3"
+md4 = "0.10"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "io-util", "time", "sync", "signal"] }
+tokio-util = { version = "0.7", features = ["codec", "rt"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = "warn"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+cast_possible_truncation = "warn"
+redundant_clone = "warn"
+needless_pass_by_value = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

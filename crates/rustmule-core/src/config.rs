@@ -1,0 +1,94 @@
+use std::path::PathBuf;
+
+/// Engine configuration.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Nickname shown to servers and peers.
+    pub nickname: String,
+    /// TCP port for peer connections (must be reachable from outside for HighID).
+    pub tcp_port: u16,
+    /// UDP port (reserved for Kad and server UDP; not used yet).
+    pub udp_port: u16,
+    /// Where identity, server list, download queue and hash cache live.
+    pub data_dir: PathBuf,
+    /// Finished downloads; always shared.
+    pub incoming_dir: PathBuf,
+    /// Partial downloads.
+    pub temp_dir: PathBuf,
+    /// Extra folders to share.
+    pub shared_dirs: Vec<PathBuf>,
+    /// Servers added on first start, as `host:port`.
+    pub bootstrap_servers: Vec<String>,
+    /// Connect to the first server on start.
+    pub auto_connect: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            nickname: "rustmule".to_owned(),
+            tcp_port: 4662,
+            udp_port: 4672,
+            data_dir: PathBuf::from("/data/config"),
+            incoming_dir: PathBuf::from("/data/incoming"),
+            temp_dir: PathBuf::from("/data/temp"),
+            shared_dirs: Vec::new(),
+            bootstrap_servers: Vec::new(),
+            auto_connect: false,
+        }
+    }
+}
+
+impl Config {
+    /// Reads `RUSTMULE_*` environment variables on top of the defaults.
+    ///
+    /// | Variable | Meaning |
+    /// |---|---|
+    /// | `RUSTMULE_NICK` | nickname |
+    /// | `RUSTMULE_TCP_PORT` / `RUSTMULE_UDP_PORT` | peer ports |
+    /// | `RUSTMULE_DATA_DIR` / `RUSTMULE_INCOMING_DIR` / `RUSTMULE_TEMP_DIR` | folders |
+    /// | `RUSTMULE_SHARED_DIRS` | extra shared folders, comma-separated |
+    /// | `RUSTMULE_SERVERS` | bootstrap servers, `host:port`, comma-separated |
+    /// | `RUSTMULE_AUTO_CONNECT` | `true` to connect on start |
+    #[must_use]
+    pub fn from_env() -> Self {
+        let mut c = Self::default();
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let list = |v: String| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        if let Some(v) = var("RUSTMULE_NICK") {
+            c.nickname = v;
+        }
+        if let Some(v) = var("RUSTMULE_TCP_PORT").and_then(|v| v.parse().ok()) {
+            c.tcp_port = v;
+        }
+        if let Some(v) = var("RUSTMULE_UDP_PORT").and_then(|v| v.parse().ok()) {
+            c.udp_port = v;
+        }
+        if let Some(v) = var("RUSTMULE_DATA_DIR") {
+            c.data_dir = v.into();
+        }
+        if let Some(v) = var("RUSTMULE_INCOMING_DIR") {
+            c.incoming_dir = v.into();
+        }
+        if let Some(v) = var("RUSTMULE_TEMP_DIR") {
+            c.temp_dir = v.into();
+        }
+        if let Some(v) = var("RUSTMULE_SHARED_DIRS") {
+            c.shared_dirs = list(v).into_iter().map(PathBuf::from).collect();
+        }
+        if let Some(v) = var("RUSTMULE_SERVERS") {
+            c.bootstrap_servers = list(v);
+        }
+        if let Some(v) = var("RUSTMULE_AUTO_CONNECT") {
+            c.auto_connect = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+        }
+        c
+    }
+}

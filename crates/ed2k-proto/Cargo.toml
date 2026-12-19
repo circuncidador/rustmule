@@ -1,0 +1,22 @@
+[package]
+name = "ed2k-proto"
+description = "eDonkey2000 (eD2k) wire protocol: packets, tags, hashes and links"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+bytes.workspace = true
+flate2.workspace = true
+md4.workspace = true
+serde = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,38 @@
+services:
+  backend:
+    build: .
+    image: rustmule-backend
+    restart: unless-stopped
+    environment:
+      RUSTMULE_NICK: rustmule
+      # Servers added on first start, comma-separated host:port.
+      RUSTMULE_SERVERS: ""
+      RUSTMULE_AUTO_CONNECT: "false"
+      # Extra folders to share (mount them below too), comma-separated.
+      RUSTMULE_SHARED_DIRS: ""
+      RUST_LOG: info,rustmule_core=info
+    ports:
+      # Peer port: forward it on your router too, or you will get LowID.
+      - "4662:4662/tcp"
+      # Reserved for Kad / server UDP (not used yet).
+      - "4672:4672/udp"
+      # The API has no authentication yet: keep it on localhost.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data/config:/data/config
+      - ./data/incoming:/data/incoming
+      - ./data/temp:/data/temp
+      # - D:/Musica:/shared/musica:ro   # then RUSTMULE_SHARED_DIRS: /shared/musica
+
+  frontend:
+    build: ./frontend
+    image: rustmule-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      RUSTMULE_BACKEND: http://backend:8080
+    ports:
+      # No login yet: only this machine can open the UI. Change to "3000:80"
+      # to reach it from your LAN once you trust everyone on it.
+      - "127.0.0.1:3000:80"

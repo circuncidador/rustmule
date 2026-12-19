@@ -1,0 +1,679 @@
+//! Messages exchanged between a client and an eD2k server over TCP.
+
+use std::net::{Ipv4Addr, SocketAddrV4};
+
+use bytes::{Buf, BufMut, BytesMut};
+
+use crate::codec::RawPacket;
+use crate::error::{Error, Result};
+use crate::opcodes::{
+    EDONKEY_VERSION, EMULE_VERSION, client_server as cs, ct, ft, server_client as sc, srv_cap,
+};
+use crate::tag::{self, Tag, TagValue};
+use crate::types::{ClientId, FileHash, UserHash};
+use crate::wire::{ReadExt, WriteExt};
+
+/// Capabilities we announce at login.
+pub const CLIENT_CAPABILITIES: u32 =
+    srv_cap::ZLIB | srv_cap::NEW_TAGS | srv_cap::UNICODE | srv_cap::LARGE_FILES;
+
+/// File categories understood by eD2k servers' search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum FileType {
+    /// Music and other audio.
+    Audio,
+    /// Video.
+    Video,
+    /// Pictures.
+    Image,
+    /// Programs.
+    Program,
+    /// Documents.
+    Document,
+    /// Archives.
+    Archive,
+    /// CD/DVD images.
+    CdImage,
+}
+
+impl FileType {
+    /// The string servers expect in a search.
+    #[must_use]
+    pub const fn as_ed2k(self) -> &'static str {
+        match self {
+            Self::Audio => "Audio",
+            Self::Video => "Video",
+            Self::Image => "Image",
+            Self::Program => "Pro",
+            Self::Document => "Doc",
+            Self::Archive => "Arc",
+            Self::CdImage => "Iso",
+        }
+    }
+}
+
+/// A search sent to a server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+    /// Keywords.
+    pub text: String,
+    /// Restrict to one file category.
+    pub file_type: Option<FileType>,
+    /// Minimum size in bytes.
+    pub min_size: Option<u64>,
+    /// Maximum size in bytes.
+    pub max_size: Option<u64>,
+    /// File extension without the dot.
+    pub extension: Option<String>,
+}
+
+/// A file we publish to the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferedFile {
+    /// eD2k hash.
+    pub hash: FileHash,
+    /// File name.
+    pub name: String,
+    /// Size in bytes.
+    pub size: u64,
+}
+
+/// Messages a client sends to a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClientToServer {
+    /// Log in.
+    Login {
+        /// Our identity.
+        user_hash: UserHash,
+        /// TCP port peers should connect to.
+        port: u16,
+        /// Nickname shown to others.
+        nickname: String,
+    },
+    /// Ask for the server's list of servers.
+    GetServerList,
+    /// Publish shared files.
+    OfferFiles {
+        /// Our client ID (used as the source address).
+        client_id: ClientId,
+        /// Our TCP port.
+        port: u16,
+        /// The files.
+        files: Vec<OfferedFile>,
+    },
+    /// Run a search.
+    Search(SearchQuery),
+    /// Next page of results for the last search.
+    QueryMoreResults,
+    /// Ask for sources of a file.
+    GetSources {
+        /// File hash.
+        hash: FileHash,
+        /// File size.
+        size: u64,
+    },
+}
+
+/// A single search result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchResult {
+    /// File hash.
+    pub hash: FileHash,
+    /// Client ID of one source (often zero).
+    pub client_id: ClientId,
+    /// Port of that source.
+    pub port: u16,
+    /// File name.
+    pub name: Option<String>,
+    /// Size in bytes.
+    pub size: Option<u64>,
+    /// eD2k file type string.
+    pub file_type: Option<String>,
+    /// Number of sources the server knows.
+    pub sources: Option<u32>,
+    /// Number of complete sources.
+    pub complete_sources: Option<u32>,
+    /// Media artist, if tagged.
+    pub artist: Option<String>,
+    /// Media length in seconds, if tagged.
+    pub length_secs: Option<u32>,
+    /// Bitrate, if tagged.
+    pub bitrate: Option<u32>,
+    /// Codec, if tagged.
+    pub codec: Option<String>,
+}
+
+/// A peer that has (part of) a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Source {
+    /// Client ID: its IP for a HighID, a server-local number for a LowID.
+    pub client_id: ClientId,
+    /// TCP port.
+    pub port: u16,
+}
+
+/// Messages a server sends to a client.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ServerToClient {
+    /// Free-text message.
+    ServerMessage(String),
+    /// Login accepted.
+    IdChange {
+        /// Our client ID.
+        client_id: ClientId,
+        /// Server TCP capability flags, when sent.
+        tcp_flags: Option<u32>,
+    },
+    /// User and file counts.
+    ServerStatus {
+        /// Users online.
+        users: u32,
+        /// Files indexed.
+        files: u32,
+    },
+    /// Server's own description.
+    ServerIdent {
+        /// Server hash.
+        hash: [u8; 16],
+        /// Server address.
+        addr: SocketAddrV4,
+        /// Name.
+        name: Option<String>,
+        /// Description.
+        description: Option<String>,
+    },
+    /// Other servers.
+    ServerList(Vec<SocketAddrV4>),
+    /// Search results.
+    SearchResults {
+        /// The results.
+        results: Vec<SearchResult>,
+        /// True when more can be fetched with [`ClientToServer::QueryMoreResults`].
+        more_available: bool,
+    },
+    /// Sources for a file.
+    FoundSources {
+        /// File hash.
+        hash: FileHash,
+        /// Sources.
+        sources: Vec<Source>,
+    },
+    /// A LowID client asks us to connect to it.
+    CallbackRequested(SocketAddrV4),
+    /// Server rejected the last command.
+    Reject,
+    /// Something we do not interpret yet.
+    Unknown {
+        /// Opcode.
+        opcode: u8,
+        /// Payload length.
+        len: usize,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Encoding
+// ---------------------------------------------------------------------------
+
+impl ClientToServer {
+    /// Serialises the message into a packet.
+    #[must_use]
+    pub fn to_packet(&self) -> RawPacket {
+        let mut b = BytesMut::new();
+        let opcode = match self {
+            Self::Login {
+                user_hash,
+                port,
+                nickname,
+            } => {
+                b.put_slice(&user_hash.0);
+                b.put_u32_le(0); // client id: assigned by the server
+                b.put_u16_le(*port);
+                tag::encode_list(
+                    &[
+                        Tag::id(ct::NAME, TagValue::Str(nickname.clone())),
+                        Tag::id(ct::VERSION, TagValue::U32(EDONKEY_VERSION)),
+                        Tag::id(ct::SERVER_FLAGS, TagValue::U32(CLIENT_CAPABILITIES)),
+                        Tag::id(ct::EMULE_VERSION, TagValue::U32(EMULE_VERSION)),
+                    ],
+                    &mut b,
+                );
+                cs::LOGIN_REQUEST
+            }
+            Self::GetServerList => cs::GET_SERVER_LIST,
+            Self::OfferFiles {
+                client_id,
+                port,
+                files,
+            } => {
+                b.put_u32_le(u32::try_from(files.len()).unwrap_or(u32::MAX));
+                for f in files {
+                    b.put_slice(&f.hash.0);
+                    b.put_u32_le(client_id.0);
+                    b.put_u16_le(*port);
+                    let mut tags = vec![Tag::id(ft::FILENAME, TagValue::Str(f.name.clone()))];
+                    push_size_tags(&mut tags, f.size);
+                    tag::encode_list(&tags, &mut b);
+                }
+                cs::OFFER_FILES
+            }
+            Self::Search(q) => {
+                encode_search(q, &mut b);
+                cs::SEARCH_REQUEST
+            }
+            Self::QueryMoreResults => cs::QUERY_MORE_RESULTS,
+            Self::GetSources { hash, size } => {
+                b.put_slice(&hash.0);
+                match u32::try_from(*size) {
+                    Ok(small) => b.put_u32_le(small),
+                    Err(_) => {
+                        b.put_u32_le(0);
+                        b.put_u64_le(*size);
+                    }
+                }
+                cs::GET_SOURCES
+            }
+        };
+        RawPacket::edonkey(opcode, b.freeze())
+    }
+}
+
+fn push_size_tags(tags: &mut Vec<Tag>, size: u64) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "split into low and high halves"
+    )]
+    let low = size as u32;
+    let high = (size >> 32) as u32;
+    tags.push(Tag::id(ft::FILESIZE, TagValue::U32(low)));
+    if high != 0 {
+        tags.push(Tag::id(ft::FILESIZE_HI, TagValue::U32(high)));
+    }
+}
+
+// Search expressions are prefix trees: an AND node (0x00 0x00) is followed by
+// its two operands.
+const SEARCH_AND: [u8; 2] = [0x00, 0x00];
+const SEARCH_KEYWORD: u8 = 0x01;
+const SEARCH_META_STR: u8 = 0x02;
+const SEARCH_META_U32: u8 = 0x03;
+const SEARCH_META_U64: u8 = 0x08;
+const CMP_GREATER_EQUAL: u8 = 0x03;
+const CMP_LESS_EQUAL: u8 = 0x04;
+
+fn encode_search(q: &SearchQuery, out: &mut BytesMut) {
+    let mut terms: Vec<BytesMut> = Vec::new();
+
+    let mut t = BytesMut::new();
+    t.put_u8(SEARCH_KEYWORD);
+    t.put_str16(q.text.trim());
+    terms.push(t);
+
+    if let Some(ty) = q.file_type {
+        terms.push(meta_str(ty.as_ed2k(), ft::FILETYPE));
+    }
+    if let Some(ext) = q
+        .extension
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        terms.push(meta_str(ext.trim_start_matches('.'), ft::FILEFORMAT));
+    }
+    if let Some(min) = q.min_size {
+        terms.push(meta_num(min, CMP_GREATER_EQUAL, ft::FILESIZE));
+    }
+    if let Some(max) = q.max_size {
+        terms.push(meta_num(max, CMP_LESS_EQUAL, ft::FILESIZE));
+    }
+
+    let last = terms.len() - 1;
+    for (i, term) in terms.iter().enumerate() {
+        if i < last {
+            out.put_slice(&SEARCH_AND);
+        }
+        out.put_slice(term);
+    }
+}
+
+fn meta_str(value: &str, tag_id: u8) -> BytesMut {
+    let mut t = BytesMut::new();
+    t.put_u8(SEARCH_META_STR);
+    t.put_str16(value);
+    t.put_u16_le(1);
+    t.put_u8(tag_id);
+    t
+}
+
+fn meta_num(value: u64, cmp: u8, tag_id: u8) -> BytesMut {
+    let mut t = BytesMut::new();
+    match u32::try_from(value) {
+        Ok(v) => {
+            t.put_u8(SEARCH_META_U32);
+            t.put_u32_le(v);
+        }
+        Err(_) => {
+            t.put_u8(SEARCH_META_U64);
+            t.put_u64_le(value);
+        }
+    }
+    t.put_u8(cmp);
+    t.put_u16_le(1);
+    t.put_u8(tag_id);
+    t
+}
+
+// ---------------------------------------------------------------------------
+// Decoding
+// ---------------------------------------------------------------------------
+
+impl ServerToClient {
+    /// Interprets a packet received from a server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a known message is malformed. Unknown opcodes are
+    /// not an error; they come back as [`ServerToClient::Unknown`].
+    pub fn from_packet(pkt: &RawPacket) -> Result<Self> {
+        let mut p = &pkt.payload[..];
+        let msg = match pkt.opcode {
+            sc::SERVER_MESSAGE => Self::ServerMessage(p.read_str16("server message")?),
+            sc::ID_CHANGE => {
+                let client_id = ClientId(p.read_u32("client id")?);
+                let tcp_flags = (p.remaining() >= 4).then(|| p.get_u32_le());
+                Self::IdChange {
+                    client_id,
+                    tcp_flags,
+                }
+            }
+            sc::SERVER_STATUS => Self::ServerStatus {
+                users: p.read_u32("users")?,
+                files: p.read_u32("files")?,
+            },
+            sc::SERVER_IDENT => {
+                let hash = p.read_array16("server hash")?;
+                let addr = read_addr(&mut p)?;
+                let tags = tag::decode_list(&mut p).unwrap_or_default();
+                let find = |id| {
+                    tags.iter()
+                        .find(|t| t.is(id))
+                        .and_then(|t| t.as_str())
+                        .map(str::to_owned)
+                };
+                Self::ServerIdent {
+                    hash,
+                    addr,
+                    name: find(0x01),
+                    description: find(0x0B),
+                }
+            }
+            sc::SERVER_LIST => {
+                let n = p.read_u8("server count")?;
+                let mut list = Vec::with_capacity(usize::from(n));
+                for _ in 0..n {
+                    list.push(read_addr(&mut p)?);
+                }
+                Self::ServerList(list)
+            }
+            sc::SEARCH_RESULT => {
+                let n = p.read_u32("result count")?;
+                // A result is at least 26 bytes; cap the pre-allocation.
+                let cap = (n as usize).min(p.remaining() / 26);
+                let mut results = Vec::with_capacity(cap);
+                for _ in 0..n {
+                    results.push(decode_result(&mut p)?);
+                }
+                let more_available = p.remaining() >= 1 && p.get_u8() != 0;
+                Self::SearchResults {
+                    results,
+                    more_available,
+                }
+            }
+            sc::FOUND_SOURCES | sc::FOUND_SOURCES_OBFU => {
+                let obfuscated = pkt.opcode == sc::FOUND_SOURCES_OBFU;
+                let hash = FileHash(p.read_array16("file hash")?);
+                let n = p.read_u8("source count")?;
+                let mut sources = Vec::with_capacity(usize::from(n));
+                for _ in 0..n {
+                    let client_id = ClientId(p.read_u32("source id")?);
+                    let port = p.read_u16("source port")?;
+                    if obfuscated {
+                        let opts = p.read_u8("crypt options")?;
+                        if opts & 0x80 != 0 {
+                            p.read_array16("source user hash")?;
+                        }
+                    }
+                    sources.push(Source { client_id, port });
+                }
+                Self::FoundSources { hash, sources }
+            }
+            sc::CALLBACK_REQUESTED => Self::CallbackRequested(read_addr(&mut p)?),
+            sc::REJECT => Self::Reject,
+            opcode => Self::Unknown {
+                opcode,
+                len: pkt.payload.len(),
+            },
+        };
+        Ok(msg)
+    }
+}
+
+fn read_addr(p: &mut &[u8]) -> Result<SocketAddrV4> {
+    let ip = p.read_u32("ip")?;
+    let port = p.read_u16("port")?;
+    Ok(SocketAddrV4::new(Ipv4Addr::from(ip.to_le_bytes()), port))
+}
+
+fn decode_result(p: &mut &[u8]) -> Result<SearchResult> {
+    let hash = FileHash(p.read_array16("result hash")?);
+    let client_id = ClientId(p.read_u32("result client id")?);
+    let port = p.read_u16("result port")?;
+    let tags = tag::decode_list(p)?;
+
+    let mut r = SearchResult {
+        hash,
+        client_id,
+        port,
+        name: None,
+        size: None,
+        file_type: None,
+        sources: None,
+        complete_sources: None,
+        artist: None,
+        length_secs: None,
+        bitrate: None,
+        codec: None,
+    };
+    let mut size_lo: Option<u64> = None;
+    let mut size_hi: Option<u64> = None;
+    let as_u32 = |t: &Tag| t.as_u64().and_then(|v| u32::try_from(v).ok());
+
+    for t in &tags {
+        let tag::TagName::Id(id) = t.name else {
+            continue;
+        };
+        match id {
+            ft::FILENAME => r.name = t.as_str().map(str::to_owned),
+            ft::FILESIZE => size_lo = t.as_u64(),
+            ft::FILESIZE_HI => size_hi = t.as_u64(),
+            ft::FILETYPE => r.file_type = t.as_str().map(str::to_owned),
+            ft::SOURCES => r.sources = as_u32(t),
+            ft::COMPLETE_SOURCES => r.complete_sources = as_u32(t),
+            ft::MEDIA_ARTIST => r.artist = t.as_str().map(str::to_owned),
+            ft::MEDIA_LENGTH => r.length_secs = as_u32(t),
+            ft::MEDIA_BITRATE => r.bitrate = as_u32(t),
+            ft::MEDIA_CODEC => r.codec = t.as_str().map(str::to_owned),
+            _ => {}
+        }
+    }
+    r.size = match (size_lo, size_hi) {
+        // A UINT64 FILESIZE tag already holds the full size.
+        (Some(lo), None) => Some(lo),
+        (Some(lo), Some(hi)) => Some((hi << 32) | (lo & 0xFFFF_FFFF)),
+        (None, _) => None,
+    };
+    if r.name.is_none() && r.size.is_none() {
+        return Err(Error::invalid("search result", "no name or size tag"));
+    }
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opcodes::Protocol;
+
+    fn packet(opcode: u8, payload: Vec<u8>) -> RawPacket {
+        RawPacket::edonkey(opcode, payload)
+    }
+
+    #[test]
+    fn login_layout() {
+        let pkt = ClientToServer::Login {
+            user_hash: UserHash([7; 16]),
+            port: 4662,
+            nickname: "rustmule".into(),
+        }
+        .to_packet();
+        assert_eq!(pkt.protocol, Protocol::Edonkey);
+        assert_eq!(pkt.opcode, cs::LOGIN_REQUEST);
+        let mut p = &pkt.payload[..];
+        assert_eq!(p.read_array16("h").unwrap(), [7; 16]);
+        assert_eq!(p.read_u32("id").unwrap(), 0);
+        assert_eq!(p.read_u16("port").unwrap(), 4662);
+        let tags = tag::decode_list(&mut p).unwrap();
+        assert_eq!(tags[0].as_str(), Some("rustmule"));
+        assert_eq!(tags.len(), 4);
+    }
+
+    #[test]
+    fn simple_search_is_a_single_keyword() {
+        let pkt = ClientToServer::Search(SearchQuery {
+            text: "debian".into(),
+            ..SearchQuery::default()
+        })
+        .to_packet();
+        assert_eq!(
+            &pkt.payload[..],
+            &[0x01, 6, 0, b'd', b'e', b'b', b'i', b'a', b'n']
+        );
+    }
+
+    #[test]
+    fn search_with_type_uses_and_prefix() {
+        let pkt = ClientToServer::Search(SearchQuery {
+            text: "x".into(),
+            file_type: Some(FileType::Audio),
+            ..SearchQuery::default()
+        })
+        .to_packet();
+        let expected: Vec<u8> = [
+            &[0x00, 0x00][..],
+            &[0x01, 1, 0, b'x'],
+            &[0x02, 5, 0],
+            b"Audio",
+            &[1, 0, ft::FILETYPE],
+        ]
+        .concat();
+        assert_eq!(&pkt.payload[..], &expected[..]);
+    }
+
+    #[test]
+    fn get_sources_large_file() {
+        let pkt = ClientToServer::GetSources {
+            hash: FileHash([1; 16]),
+            size: 5 << 30,
+        }
+        .to_packet();
+        assert_eq!(pkt.payload.len(), 16 + 4 + 8);
+    }
+
+    #[test]
+    fn decodes_id_change_and_status() {
+        let msg = ServerToClient::from_packet(&packet(sc::ID_CHANGE, vec![1, 2, 3, 4])).unwrap();
+        assert_eq!(
+            msg,
+            ServerToClient::IdChange {
+                client_id: ClientId(0x0403_0201),
+                tcp_flags: None
+            }
+        );
+        let msg =
+            ServerToClient::from_packet(&packet(sc::SERVER_STATUS, vec![10, 0, 0, 0, 20, 0, 0, 0]))
+                .unwrap();
+        assert_eq!(
+            msg,
+            ServerToClient::ServerStatus {
+                users: 10,
+                files: 20
+            }
+        );
+    }
+
+    #[test]
+    fn decodes_search_result() {
+        let mut b = BytesMut::new();
+        b.put_u32_le(1);
+        b.put_slice(&[9; 16]);
+        b.put_u32_le(0);
+        b.put_u16_le(0);
+        let tags = vec![
+            Tag::id(ft::FILENAME, TagValue::Str("song.mp3".into())),
+            Tag::id(ft::FILESIZE, TagValue::U32(1000)),
+            Tag::id(ft::SOURCES, TagValue::U32(12)),
+        ];
+        tag::encode_list(&tags, &mut b);
+        b.put_u8(1);
+        let msg = ServerToClient::from_packet(&packet(sc::SEARCH_RESULT, b.to_vec())).unwrap();
+        let ServerToClient::SearchResults {
+            results,
+            more_available,
+        } = msg
+        else {
+            panic!("wrong variant");
+        };
+        assert!(more_available);
+        assert_eq!(results[0].name.as_deref(), Some("song.mp3"));
+        assert_eq!(results[0].size, Some(1000));
+        assert_eq!(results[0].sources, Some(12));
+    }
+
+    #[test]
+    fn decodes_found_sources() {
+        let mut b = BytesMut::new();
+        b.put_slice(&[3; 16]);
+        b.put_u8(2);
+        b.put_u32_le(0x0403_0201);
+        b.put_u16_le(4662);
+        b.put_u32_le(42);
+        b.put_u16_le(4663);
+        let msg = ServerToClient::from_packet(&packet(sc::FOUND_SOURCES, b.to_vec())).unwrap();
+        let ServerToClient::FoundSources { sources, .. } = msg else {
+            panic!("wrong variant");
+        };
+        assert_eq!(sources.len(), 2);
+        assert!(sources[1].client_id.is_low_id());
+    }
+
+    #[test]
+    fn truncated_message_is_an_error() {
+        assert!(ServerToClient::from_packet(&packet(sc::SERVER_STATUS, vec![1, 2])).is_err());
+    }
+
+    #[test]
+    fn unknown_opcode_is_not_an_error() {
+        let msg = ServerToClient::from_packet(&packet(0x99, vec![1, 2, 3])).unwrap();
+        assert_eq!(
+            msg,
+            ServerToClient::Unknown {
+                opcode: 0x99,
+                len: 3
+            }
+        );
+    }
+}

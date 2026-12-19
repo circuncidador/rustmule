@@ -1,0 +1,24 @@
+[package]
+name = "rustmuled"
+description = "rustmule daemon: runs the engine and serves the REST + WebSocket API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+bytes.workspace = true
+ed2k-proto = { workspace = true, features = ["serde"] }
+futures.workspace = true
+rustmule-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

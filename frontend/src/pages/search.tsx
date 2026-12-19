@@ -1,0 +1,411 @@
+import { useMemo, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowDown, Check, Copy, Download, Loader2, Search, X } from 'lucide-react'
+import { toast } from 'sonner'
+
+import { EmptyState, PageHeader, SourcesBar } from '@/components/page'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { api, type FileType, type SearchEntry } from '@/lib/api'
+import { useIsConnected } from '@/lib/events'
+import { fileTypeLabel, formatBytes, formatDuration } from '@/lib/format'
+import { copyText, toastError } from '@/lib/mutations'
+import { useSearchTabs } from '@/lib/search-tabs'
+import { cn } from '@/lib/utils'
+
+const TYPES: { value: FileType | 'any'; label: string }[] = [
+  { value: 'any', label: 'Cualquiera' },
+  { value: 'audio', label: 'Audio' },
+  { value: 'video', label: 'Vídeo' },
+  { value: 'image', label: 'Imagen' },
+  { value: 'program', label: 'Programa' },
+  { value: 'document', label: 'Documento' },
+  { value: 'archive', label: 'Archivo comprimido' },
+  { value: 'cd_image', label: 'Imagen de CD/DVD' },
+]
+
+const MB = 1024 * 1024
+
+export function SearchPage() {
+  const connected = useIsConnected()
+  const tabs = useSearchTabs()
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <PageHeader
+        title="Buscar"
+        description="Busca en el servidor eD2k al que estás conectado."
+      />
+      <SearchForm disabled={!connected} />
+      <LinkForm />
+
+      {tabs.tabs.length > 0 ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1 border-b">
+            {tabs.tabs.map((t) => (
+              <div
+                key={t.id}
+                className={cn(
+                  '-mb-px flex items-center gap-1 rounded-t-md border border-b-0 px-3 py-1.5 text-sm',
+                  t.id === tabs.activeId
+                    ? 'bg-card border-border font-medium'
+                    : 'text-muted-foreground border-transparent',
+                )}
+              >
+                <button type="button" onClick={() => tabs.select(t.id)} className="max-w-40 truncate">
+                  {t.text}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => tabs.close(t.id)}
+                  className="hover:text-foreground"
+                  aria-label={`Cerrar búsqueda ${t.text}`}
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+          {tabs.activeId != null ? <SearchResults id={tabs.activeId} /> : null}
+        </div>
+      ) : (
+        <Card className="py-0">
+          <EmptyState icon={Search} title={connected ? 'Haz tu primera búsqueda' : 'No conectado'}>
+            {connected
+              ? 'Los resultados aparecerán aquí, en pestañas, como en eMule.'
+              : 'Conéctate a un servidor para poder buscar. Mientras tanto puedes añadir descargas desde enlaces ed2k.'}
+          </EmptyState>
+        </Card>
+      )}
+    </div>
+  )
+}
+
+function SearchForm({ disabled }: { disabled: boolean }) {
+  const tabs = useSearchTabs()
+  const [text, setText] = useState('')
+  const [type, setType] = useState<FileType | 'any'>('any')
+  const [minMb, setMinMb] = useState('')
+  const [maxMb, setMaxMb] = useState('')
+  const [ext, setExt] = useState('')
+
+  const search = useMutation({
+    mutationFn: () =>
+      api.search({
+        text: text.trim(),
+        fileType: type === 'any' ? null : type,
+        minSize: minMb ? Math.round(Number(minMb) * MB) : null,
+        maxSize: maxMb ? Math.round(Number(maxMb) * MB) : null,
+        extension: ext.trim() || null,
+      }),
+    onSuccess: ({ id }) => tabs.add({ id, text: text.trim() }),
+    onError: toastError,
+  })
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (text.trim()) search.mutate()
+  }
+
+  return (
+    <form onSubmit={submit} className="bg-card grid gap-3 rounded-xl border p-4 shadow-sm">
+      <div className="flex gap-2">
+        <div className="relative flex-1">
+          <Search className="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+          <Input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={disabled ? 'Conéctate a un servidor para buscar' : 'Nombre del archivo…'}
+            className="pl-9"
+            disabled={disabled}
+          />
+        </div>
+        <Button type="submit" disabled={disabled || !text.trim() || search.isPending}>
+          {search.isPending ? <Loader2 className="animate-spin" /> : <Search />}
+          Buscar
+        </Button>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid gap-1.5">
+          <Label className="text-muted-foreground text-xs">Tipo</Label>
+          <Select value={type} onValueChange={(v) => setType(v as FileType | 'any')} disabled={disabled}>
+            <SelectTrigger className="w-full" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {TYPES.map((t) => (
+                <SelectItem key={t.value} value={t.value}>
+                  {t.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-1.5">
+          <Label className="text-muted-foreground text-xs">Tamaño mín. (MB)</Label>
+          <Input
+            className="h-8"
+            inputMode="decimal"
+            value={minMb}
+            onChange={(e) => setMinMb(e.target.value.replace(/[^\d.]/g, ''))}
+            disabled={disabled}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label className="text-muted-foreground text-xs">Tamaño máx. (MB)</Label>
+          <Input
+            className="h-8"
+            inputMode="decimal"
+            value={maxMb}
+            onChange={(e) => setMaxMb(e.target.value.replace(/[^\d.]/g, ''))}
+            disabled={disabled}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label className="text-muted-foreground text-xs">Extensión</Label>
+          <Input
+            className="h-8"
+            placeholder="mkv, mp3…"
+            value={ext}
+            onChange={(e) => setExt(e.target.value)}
+            disabled={disabled}
+          />
+        </div>
+      </div>
+    </form>
+  )
+}
+
+function LinkForm() {
+  const [link, setLink] = useState('')
+  const queryClient = useQueryClient()
+  const add = useMutation({
+    mutationFn: async () => {
+      const links = link
+        .split(/\s+/)
+        .map((l) => l.trim())
+        .filter((l) => l.toLowerCase().startsWith('ed2k://'))
+      if (links.length === 0) throw new Error('Pega uno o más enlaces ed2k://|file|…|/')
+      let ok = 0
+      for (const l of links) {
+        try {
+          await api.addDownloadLink(l)
+          ok++
+        } catch (e) {
+          toastError(e)
+        }
+      }
+      return ok
+    },
+    onSuccess: (ok) => {
+      if (ok > 0) toast.success(ok === 1 ? 'Descarga añadida' : `${ok} descargas añadidas`)
+      setLink('')
+      void queryClient.invalidateQueries({ queryKey: ['downloads'] })
+    },
+    onError: toastError,
+  })
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        add.mutate()
+      }}
+      className="flex gap-2"
+    >
+      <Input
+        value={link}
+        onChange={(e) => setLink(e.target.value)}
+        placeholder="Pega aquí enlaces ed2k://|file|…|/"
+        className="font-mono text-xs"
+      />
+      <Button type="submit" variant="secondary" disabled={!link.trim() || add.isPending}>
+        <Download /> Añadir
+      </Button>
+    </form>
+  )
+}
+
+type SortKey = 'name' | 'size' | 'sources' | 'type'
+
+function SearchResults({ id }: { id: number }) {
+  const queryClient = useQueryClient()
+  const search = useQuery({ queryKey: ['search', id], queryFn: () => api.getSearch(id), retry: false })
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'sources', desc: true })
+  const [filter, setFilter] = useState('')
+
+  const download = useMutation({
+    mutationFn: (e: SearchEntry) => api.addDownload(e),
+    onSuccess: (d) => {
+      toast.success(`Añadido: ${d.name}`)
+      void queryClient.invalidateQueries({ queryKey: ['search', id] })
+    },
+    onError: toastError,
+  })
+  const more = useMutation({ mutationFn: () => api.searchMore(id), onError: toastError })
+
+  const rows = useMemo(() => {
+    const f = filter.trim().toLowerCase()
+    const list = (search.data?.results ?? []).filter((r) => !f || r.name.toLowerCase().includes(f))
+    const dir = sort.desc ? -1 : 1
+    return [...list].sort((a, b) => {
+      switch (sort.key) {
+        case 'name':
+          return dir * a.name.localeCompare(b.name)
+        case 'size':
+          return dir * (a.size - b.size)
+        case 'type':
+          return dir * (a.fileType ?? '').localeCompare(b.fileType ?? '')
+        default:
+          return dir * (a.sources - b.sources)
+      }
+    })
+  }, [search.data, sort, filter])
+
+  if (search.isError) {
+    return (
+      <Card className="py-0">
+        <EmptyState icon={Search} title="Búsqueda caducada">
+          El servidor solo guarda las últimas búsquedas. Cierra esta pestaña y vuelve a buscar.
+        </EmptyState>
+      </Card>
+    )
+  }
+
+  const running = search.data?.state === 'running' || search.isLoading
+  const total = search.data?.results.length ?? 0
+
+  const head = (key: SortKey, label: string, className?: string) => (
+    <TableHead className={className}>
+      <button
+        type="button"
+        className="hover:text-foreground inline-flex items-center gap-1"
+        onClick={() =>
+          setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: key !== 'name' }))
+        }
+      >
+        {label}
+        {sort.key === key ? (
+          <ArrowDown className={cn('size-3 transition-transform', !sort.desc && 'rotate-180')} />
+        ) : null}
+      </button>
+    </TableHead>
+  )
+
+  return (
+    <Card className="gap-0 py-0">
+      <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
+        <div className="text-sm">
+          {running ? (
+            <span className="text-muted-foreground inline-flex items-center gap-2">
+              <Loader2 className="size-4 animate-spin" /> Buscando…
+            </span>
+          ) : (
+            <span>
+              <span className="tabular font-medium">{total}</span> resultados
+            </span>
+          )}
+        </div>
+        <Input
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filtrar resultados"
+          className="ml-auto h-8 w-56"
+        />
+        {search.data?.moreAvailable ? (
+          <Button size="sm" variant="outline" onClick={() => more.mutate()} disabled={more.isPending}>
+            Más resultados
+          </Button>
+        ) : null}
+      </div>
+      {rows.length === 0 ? (
+        <EmptyState
+          icon={Search}
+          title={running ? 'Esperando al servidor…' : 'Sin resultados'}
+          className="py-10"
+        />
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              {head('name', 'Nombre', 'pl-4')}
+              {head('size', 'Tamaño', 'text-right')}
+              {head('sources', 'Fuentes')}
+              {head('type', 'Tipo')}
+              <TableHead className="w-0 pr-4" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.hash}>
+                <TableCell className="max-w-[28rem] pl-4">
+                  <div className="truncate font-medium" title={r.name}>
+                    {r.name}
+                  </div>
+                  <MediaInfo entry={r} />
+                </TableCell>
+                <TableCell className="tabular text-right">{formatBytes(r.size)}</TableCell>
+                <TableCell>
+                  <SourcesBar sources={r.sources} complete={r.completeSources} />
+                </TableCell>
+                <TableCell>
+                  <Badge variant="outline">{fileTypeLabel(r.fileType)}</Badge>
+                </TableCell>
+                <TableCell className="pr-4">
+                  <div className="flex justify-end gap-1">
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      onClick={() => copyText(r.link)}
+                      aria-label="Copiar enlace ed2k"
+                    >
+                      <Copy />
+                    </Button>
+                    {r.known ? (
+                      <Button size="sm" variant="ghost" disabled>
+                        <Check /> En cola
+                      </Button>
+                    ) : (
+                      <Button size="sm" onClick={() => download.mutate(r)} disabled={download.isPending}>
+                        <Download /> Descargar
+                      </Button>
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Card>
+  )
+}
+
+function MediaInfo({ entry: r }: { entry: SearchEntry }) {
+  const bits = [
+    r.artist,
+    formatDuration(r.lengthSecs),
+    r.bitrate ? `${r.bitrate} kbps` : null,
+    r.codec,
+  ].filter(Boolean)
+  if (bits.length === 0) return null
+  return <div className="text-muted-foreground truncate text-xs">{bits.join(' · ')}</div>
+}
