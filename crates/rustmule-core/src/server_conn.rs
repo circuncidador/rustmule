@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use ed2k_proto::codec::{Ed2kCodec, RawPacket};
 use ed2k_proto::opcodes::srv_flag;
-use ed2k_proto::server::{ClientToServer, ServerToClient, parse_udp_status, udp_status_request};
+use ed2k_proto::server::{
+    ClientToServer, ServerToClient, ServerUdpStatus, parse_udp_status, udp_status_request,
+};
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -47,6 +49,10 @@ enum SessionError {
 
 type Conn = Framed<CryptStream<TcpStream>, Ed2kCodec>;
 
+const STAGE_BEFORE_LOGIN: &str = "before accepting the login";
+const STAGE_SERVER_FULL: &str =
+    "before accepting the login: the server is full, try again later or use another one";
+
 /// Runs a session until it ends or `cancel` fires, then reports back.
 pub(crate) async fn run(
     engine: Engine,
@@ -58,6 +64,42 @@ pub(crate) async fn run(
     let result = tokio::select! {
         () = cancel.cancelled() => Ok(()),
         r = session(&engine, &server, generation, &mut cmds) => r,
+    };
+    // Refused before the login was accepted: full servers do exactly this,
+    // so ask the server how busy it is and say so.
+    let result = match result {
+        Err(SessionError::Closed {
+            stage,
+            received,
+            last_message,
+        }) if stage == STAGE_BEFORE_LOGIN => {
+            let load = match resolve(&server.host, server.port).await {
+                Ok(addr) => udp_status(*addr.ip(), server.port).await,
+                Err(_) => None,
+            };
+            if let Some(s) = load {
+                tracing::info!(
+                    server = %server.id,
+                    users = s.users,
+                    max_users = s.max_users,
+                    "server load after the refusal"
+                );
+            }
+            Err(SessionError::Closed {
+                stage: match load {
+                    Some(s)
+                        if s.max_users > 0
+                            && u64::from(s.users) * 100 >= u64::from(s.max_users) * 98 =>
+                    {
+                        STAGE_SERVER_FULL
+                    }
+                    _ => stage,
+                },
+                received,
+                last_message,
+            })
+        }
+        other => other,
     };
     engine.on_disconnected(generation, &server.id, result.err().map(|e| e.to_string()));
 }
@@ -103,6 +145,7 @@ async fn session(
     let login_deadline = tokio::time::sleep(LOGIN_TIMEOUT);
     tokio::pin!(login_deadline);
     let mut logged_in = false;
+    let mut obfu_sources = false;
     let mut received = 0usize;
     let mut last_message: Option<String> = None;
 
@@ -110,7 +153,7 @@ async fn session(
         tokio::select! {
             () = &mut login_deadline, if !logged_in => return Err(SessionError::LoginTimeout),
             cmd = cmds.recv() => match cmd {
-                Some(msg) => conn.send(msg.to_packet()).await?,
+                Some(msg) => conn.send(adapt(msg, obfu_sources).to_packet()).await?,
                 None => return Ok(()),
             },
             frame = conn.next() => {
@@ -119,7 +162,7 @@ async fn session(
                     Some(Err(e)) => return Err(e.into()),
                     None => {
                         return Err(SessionError::Closed {
-                            stage: if logged_in { "after login" } else { "before accepting the login" },
+                            stage: if logged_in { "after login" } else { STAGE_BEFORE_LOGIN },
                             received,
                             last_message,
                         });
@@ -131,7 +174,7 @@ async fn session(
                 {
                     last_message = Some(text.trim().chars().take(200).collect());
                 }
-                handle_packet(engine, generation, &pkt, &mut conn, &mut logged_in).await?;
+                handle_packet(engine, generation, &pkt, &mut conn, &mut logged_in, &mut obfu_sources).await?;
             }
         }
     }
@@ -203,6 +246,14 @@ async fn open_stream(
 
 /// Asks a server over UDP which port it uses for obfuscated TCP.
 async fn udp_obfuscation_port(ip: Ipv4Addr, tcp_port: u16) -> Option<u16> {
+    let status = udp_status(ip, tcp_port).await?;
+    tracing::info!(%ip, users = status.users, max_users = status.max_users, "server status");
+    let supports = status.udp_flags & srv_flag::UDP_TCP_OBFUSCATION != 0;
+    (supports && status.tcp_obfuscation_port != 0).then_some(status.tcp_obfuscation_port)
+}
+
+/// Sends a UDP status request (to the TCP port + 4) and waits for the reply.
+async fn udp_status(ip: Ipv4Addr, tcp_port: u16) -> Option<ServerUdpStatus> {
     let udp_port = tcp_port.checked_add(4)?;
     let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
     let challenge = 0x55AA_0000 | u32::from(rand::random::<u16>());
@@ -219,12 +270,24 @@ async fn udp_obfuscation_port(ip: Ipv4Addr, tcp_port: u16) -> Option<u16> {
             continue;
         }
         if let Ok(status) = parse_udp_status(&buf[..n], challenge) {
-            let supports = status.udp_flags & srv_flag::UDP_TCP_OBFUSCATION != 0;
-            return (supports && status.tcp_obfuscation_port != 0)
-                .then_some(status.tcp_obfuscation_port);
+            return Some(status);
         }
     }
     None
+}
+
+/// Source requests go out as `GETSOURCES_OBFU` when the server supports it,
+/// like eMule: only that answer carries what we need to reach sources over
+/// an obfuscated connection.
+fn adapt(msg: ClientToServer, obfu_sources: bool) -> ClientToServer {
+    match msg {
+        ClientToServer::GetSources { hash, size, .. } => ClientToServer::GetSources {
+            hash,
+            size,
+            obfuscated: obfu_sources,
+        },
+        other => other,
+    }
 }
 
 async fn handle_packet(
@@ -233,6 +296,7 @@ async fn handle_packet(
     pkt: &RawPacket,
     conn: &mut Conn,
     logged_in: &mut bool,
+    obfu_sources: &mut bool,
 ) -> Result<(), SessionError> {
     let msg = match ServerToClient::from_packet(pkt) {
         Ok(msg) => msg,
@@ -247,16 +311,23 @@ async fn handle_packet(
         ServerToClient::IdChange {
             client_id,
             obfuscation_port,
+            tcp_flags,
             ..
         } => {
             if !engine.is_current_connection(generation) {
                 return Ok(());
             }
             *logged_in = true;
+            *obfu_sources = tcp_flags.is_some_and(|f| f & srv_flag::TCP_OBFUSCATION != 0);
+            tracing::info!(
+                tcp_flags = format!("{:#x}", tcp_flags.unwrap_or(0)),
+                obfuscated_sources = *obfu_sources,
+                "server capabilities"
+            );
             let obfuscated = conn.get_ref().is_obfuscated();
             engine.on_logged_in(generation, client_id, obfuscated, obfuscation_port);
             for m in engine.after_login_messages(client_id) {
-                conn.send(m.to_packet()).await?;
+                conn.send(adapt(m, *obfu_sources).to_packet()).await?;
             }
         }
         ServerToClient::ServerMessage(text) => engine.on_server_message(&text),

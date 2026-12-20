@@ -105,6 +105,9 @@ async fn handle_peer(
         return;
     }
     let from_server = engine.server_ip() == Some(ip);
+    if from_server {
+        tracing::info!(%ip, "incoming connection from the server (HighID reachability test)");
+    }
     // The server's reachability test may come from a "private" address in
     // tests; everything else must pass the guard.
     if !from_server && engine.guard().check(ip).is_err() {
@@ -118,6 +121,7 @@ async fn handle_peer(
     let stream = match crypt_stream::accept(stream, &engine.user_hash(), allow_plain).await {
         Ok(s) => s,
         Err(HandshakeError::PlainRefused) => {
+            tracing::debug!(%ip, "refused unencrypted incoming connection");
             engine
                 .guard()
                 .stats
@@ -152,6 +156,9 @@ async fn handle_peer(
     // The handshake is done; free the slot for the next newcomer.
     drop(permit);
 
+    if from_server {
+        tracing::info!(%ip, "answered the server's reachability test");
+    }
     if plain_server_test {
         // HighID check from the server: nothing else to say over plain TCP.
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.next()).await;

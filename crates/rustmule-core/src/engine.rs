@@ -559,14 +559,15 @@ impl Engine {
 
     pub(crate) fn current_client_id_and_server(&self) -> (ClientId, SocketAddrV4) {
         let st = self.state();
-        let id = match st.connection {
-            ConnectionStatus::Connected { client_id, .. } => ClientId(client_id),
-            _ => ClientId(0),
-        };
-        let addr = st
-            .server_addr
-            .unwrap_or_else(|| SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0));
-        (id, addr)
+        let none = SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0);
+        // Like eMule/aMule: the server goes in hellos only once logged in.
+        // During the login's HighID test the answer carries 0.0.0.0:0.
+        match st.connection {
+            ConnectionStatus::Connected { client_id, .. } => {
+                (ClientId(client_id), st.server_addr.unwrap_or(none))
+            }
+            _ => (ClientId(0), none),
+        }
     }
 
     /// Records an obfuscation port learnt from a UDP status reply.
@@ -811,6 +812,7 @@ impl Engine {
                 .map(|d| ClientToServer::GetSources {
                     hash: d.hash,
                     size: d.size,
+                    obfuscated: false,
                 }),
         );
         msgs
@@ -1098,7 +1100,11 @@ impl Engine {
         self.emit(Event::DownloadsChanged);
         self.emit_status();
         // Best effort: periodic requery covers the disconnected case.
-        let _ = self.send_now(ClientToServer::GetSources { hash, size });
+        let _ = self.send_now(ClientToServer::GetSources {
+            hash,
+            size,
+            obfuscated: false,
+        });
         Ok(info)
     }
 
@@ -1159,6 +1165,7 @@ impl Engine {
             let _ = self.send_now(ClientToServer::GetSources {
                 hash,
                 size: info.size,
+                obfuscated: false,
             });
         }
         self.save_downloads();
@@ -1170,14 +1177,23 @@ impl Engine {
         let Some(server) = self.state().server_addr else {
             return;
         };
+        let total = sources.len();
         let (added, skipped) = self
             .inner
             .downloads
             .add_sources(self, &hash, sources, server);
+        tracing::info!(file = %hash, total, added, skipped, "sources from the server");
         if skipped > 0 {
             self.inner
                 .skipped_plain_sources
                 .fetch_add(skipped as u64, Ordering::Relaxed);
+            if skipped == total {
+                tracing::warn!(
+                    file = %hash,
+                    "all {skipped} sources were skipped: none can be reached with obfuscation \
+                     (the server sent no crypt data for them)"
+                );
+            }
         }
         if added > 0 {
             self.emit(Event::DownloadsChanged);
@@ -1281,7 +1297,11 @@ impl Engine {
             for (hash, size) in wanted {
                 let Some(tx) = self.cmd_sender() else { break };
                 if tx
-                    .send(ClientToServer::GetSources { hash, size })
+                    .send(ClientToServer::GetSources {
+                        hash,
+                        size,
+                        obfuscated: false,
+                    })
                     .await
                     .is_err()
                 {

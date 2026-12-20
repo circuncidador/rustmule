@@ -135,6 +135,9 @@ pub enum ClientToServer {
         hash: FileHash,
         /// File size.
         size: u64,
+        /// Ask for crypt options and user hashes too (`GETSOURCES_OBFU`),
+        /// which a client that requires obfuscation needs to reach sources.
+        obfuscated: bool,
     },
     /// Ask a LowID client (by its ID) to connect to us.
     CallbackRequest(ClientId),
@@ -296,7 +299,11 @@ impl ClientToServer {
                 cs::SEARCH_REQUEST
             }
             Self::QueryMoreResults => cs::QUERY_MORE_RESULTS,
-            Self::GetSources { hash, size } => {
+            Self::GetSources {
+                hash,
+                size,
+                obfuscated,
+            } => {
                 b.put_slice(&hash.0);
                 match u32::try_from(*size) {
                     Ok(small) => b.put_u32_le(small),
@@ -305,7 +312,11 @@ impl ClientToServer {
                         b.put_u64_le(*size);
                     }
                 }
-                cs::GET_SOURCES
+                if *obfuscated {
+                    cs::GET_SOURCES_OBFU
+                } else {
+                    cs::GET_SOURCES
+                }
             }
             Self::CallbackRequest(id) => {
                 b.put_u32_le(id.0);
@@ -585,6 +596,8 @@ pub struct ServerUdpStatus {
     pub users: u32,
     /// Files indexed.
     pub files: u32,
+    /// User limit (0 = not reported).
+    pub max_users: u32,
     /// UDP capability flags.
     pub udp_flags: u32,
     /// Port for obfuscated TCP connections (0 = none).
@@ -622,8 +635,11 @@ pub fn parse_udp_status(datagram: &[u8], challenge: u32) -> Result<ServerUdpStat
         ..ServerUdpStatus::default()
     };
     // maxusers(4) softfiles(4) hardfiles(4) udpflags(4) lowid(4) udpobfu(2) tcpobfu(2) key(4)
-    if p.remaining() >= 16 {
-        p.advance(12);
+    if p.remaining() >= 4 {
+        s.max_users = p.get_u32_le();
+    }
+    if p.remaining() >= 12 {
+        p.advance(8);
         s.udp_flags = p.get_u32_le();
         if p.remaining() >= 8 {
             p.advance(4 + 2);
@@ -705,6 +721,7 @@ mod tests {
         let pkt = ClientToServer::GetSources {
             hash: FileHash([1; 16]),
             size: 5 << 30,
+            obfuscated: false,
         }
         .to_packet();
         assert_eq!(pkt.payload.len(), 16 + 4 + 8);
@@ -832,8 +849,14 @@ mod tests {
         r.extend_from_slice(&0u32.to_le_bytes());
         let s = parse_udp_status(&r, 0x55AA_1234).unwrap();
         assert_eq!(
-            (s.users, s.files, s.udp_flags, s.tcp_obfuscation_port),
-            (100, 200, 0x0400, 5001)
+            (
+                s.users,
+                s.files,
+                s.max_users,
+                s.udp_flags,
+                s.tcp_obfuscation_port
+            ),
+            (100, 200, 300, 0x0400, 5001)
         );
         assert!(parse_udp_status(&r, 1).is_err());
     }

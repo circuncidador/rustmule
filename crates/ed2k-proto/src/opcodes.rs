@@ -47,6 +47,9 @@ pub mod client_server {
     pub const SEARCH_REQUEST: u8 = 0x16;
     /// Ask for sources of a file.
     pub const GET_SOURCES: u8 = 0x19;
+    /// Ask for sources with their crypt options and user hashes (servers
+    /// with [`super::srv_flag::TCP_OBFUSCATION`]).
+    pub const GET_SOURCES_OBFU: u8 = 0x23;
     /// Ask a LowID client to connect to us.
     pub const CALLBACK_REQUEST: u8 = 0x1C;
     /// Ask for the next page of search results.

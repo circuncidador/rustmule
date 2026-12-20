@@ -202,7 +202,12 @@ class Server:
                     print("search", q)
                     await asyncio.sleep(0.3)
                     s.write(packet(0x33, results_for(q, self.extra)))
-                elif opcode == 0x19:  # get sources
+                elif opcode == 0x19:  # plain get sources: no crypt data, like real servers
+                    h = payload[:16]
+                    if self.source:
+                        ip, port, _uh = self.source
+                        s.write(packet(0x42, h + bytes([1]) + ip + struct.pack("<H", port)))
+                elif opcode == 0x23:  # get sources obfu: crypt options + user hash
                     h = payload[:16]
                     if self.source:
                         ip, port, uh = self.source

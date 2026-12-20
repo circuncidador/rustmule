@@ -134,17 +134,29 @@ async fn fake_server(listener: TcpListener, file: FileHash, peer_port: u16) {
     let login = next(&mut conn).await;
     assert_eq!(login.opcode, cs::LOGIN_REQUEST);
     let id = ClientId::from_ip(Ipv4Addr::new(80, 1, 2, 3));
-    conn.send(RawPacket::edonkey(
-        sc::ID_CHANGE,
-        id.0.to_le_bytes().to_vec(),
-    ))
-    .await
-    .unwrap();
+    // Like real servers: announce GETSOURCES_OBFU support in the TCP flags…
+    let mut id_change = id.0.to_le_bytes().to_vec();
+    id_change.extend_from_slice(&0x0400u32.to_le_bytes());
+    conn.send(RawPacket::edonkey(sc::ID_CHANGE, id_change))
+        .await
+        .unwrap();
     loop {
         let Some(Ok(pkt)) = conn.next().await else {
             return;
         };
+        // …and answer the plain request without crypt data, which a client
+        // that requires obfuscation cannot use.
         if pkt.opcode == cs::GET_SOURCES && pkt.payload[..16] == file.0 {
+            let mut b = BytesMut::new();
+            b.put_slice(&file.0);
+            b.put_u8(1);
+            b.put_slice(&[127, 0, 0, 1]);
+            b.put_u16_le(peer_port);
+            conn.send(RawPacket::edonkey(sc::FOUND_SOURCES, b.freeze()))
+                .await
+                .unwrap();
+        }
+        if pkt.opcode == cs::GET_SOURCES_OBFU && pkt.payload[..16] == file.0 {
             let mut b = BytesMut::new();
             b.put_slice(&file.0);
             b.put_u8(1);

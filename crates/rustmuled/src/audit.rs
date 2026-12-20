@@ -132,7 +132,11 @@ impl Audit {
         if enabled && file.is_none() {
             match open_file(&self.inner.path) {
                 Ok(f) => *file = Some(f),
-                Err(e) => eprintln!("cannot open audit log {}: {e}", self.inner.path.display()),
+                Err(e) => tracing::error!(
+                    file = %self.inner.path.display(),
+                    error = %e,
+                    "cannot write the audit log file; lines are only shown in the UI"
+                ),
             }
         } else if !enabled {
             *file = None;

@@ -42,6 +42,7 @@ async fn main() -> anyhow::Result<()> {
     let cors_origin = std::env::var("RUSTMULE_CORS_ORIGIN").ok();
 
     tracing::info!(?config, %api_addr, "starting rustmule");
+    check_writable(&config.data_dir);
     let engine = Engine::start(config)
         .await
         .context("failed to start engine")?;
@@ -97,6 +98,21 @@ fn hash_files(paths: &[String]) -> anyhow::Result<()> {
         println!("{link}");
     }
     Ok(())
+}
+
+/// Warns loudly when the data folder cannot be written: settings, server list
+/// and downloads would silently be lost on restart.
+fn check_writable(dir: &std::path::Path) {
+    let probe = dir.join(".rustmule-write-test");
+    let result = std::fs::write(&probe, b"").and_then(|()| std::fs::remove_file(&probe));
+    if let Err(e) = result {
+        tracing::error!(
+            dir = %dir.display(),
+            error = %e,
+            "the data folder is not writable: settings and server list will not be saved. \
+             With Docker, give it to the container user: sudo chown -R 1000:1000 data"
+        );
+    }
 }
 
 async fn shutdown_signal() {
