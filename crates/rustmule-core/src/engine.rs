@@ -1,22 +1,27 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::SocketAddrV4;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed2k_proto::link::Ed2kLink;
+use ed2k_proto::peer::HelloInfo;
 use ed2k_proto::server::{ClientToServer, OfferedFile, SearchQuery, SearchResult, Source};
 use ed2k_proto::{ClientId, FileHash, UserHash, server_met};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
+use crate::downloads::DownloadManager;
 use crate::error::{EngineError, Result};
 use crate::model::{
     AddDownload, ConnectionStatus, DownloadInfo, DownloadState, Event, HashingProgress,
-    SearchEntry, SearchInfo, SearchRequest, SearchState, ServerInfo, ServerMessage, SharedFileInfo,
-    Status,
+    SearchEntry, SearchInfo, SearchRequest, SearchState, SecurityCounters, SecurityStatus,
+    ServerInfo, ServerMessage, SharedFileInfo, Status, TunnelStatus,
 };
+use crate::netguard::NetGuard;
+use crate::settings::{self, FixedSettings, SETTINGS_FILE, Settings, SettingsUpdate, SettingsView};
+use crate::storage::Storage;
 use crate::{listener, persist, server_conn, shared};
 
 const MAX_SERVER_MESSAGES: usize = 200;
@@ -31,6 +36,9 @@ const SOURCE_REQUEST_SPACING: Duration = Duration::from_secs(2);
 const MAX_OFFERED_FILES: usize = 300;
 /// Sources asked for right after login.
 const MAX_SOURCE_REQUESTS_AT_LOGIN: usize = 15;
+const SCHEDULE_INTERVAL: Duration = Duration::from_secs(2);
+const SAVE_EVERY_TICKS: u32 = 15;
+const PORT_FILE_POLL: Duration = Duration::from_secs(10);
 
 /// Handle to a running client. Clone it freely.
 #[derive(Clone)]
@@ -39,12 +47,21 @@ pub struct Engine {
 }
 
 struct Inner {
-    config: Config,
+    config: RwLock<Config>,
+    /// Rotation policy in force when this process started.
+    rotate_at_start: bool,
     user_hash: UserHash,
     state: Mutex<State>,
     conn: Mutex<Option<ConnHandle>>,
     events: broadcast::Sender<Event>,
     scan_running: AtomicBool,
+    guard: Arc<NetGuard>,
+    downloads: DownloadManager,
+    tcp_port: AtomicU16,
+    port_tx: watch::Sender<u16>,
+    forwarded_port: AtomicU16,
+    skipped_plain_sources: AtomicU64,
+    tunnel_warned: AtomicBool,
 }
 
 struct ConnHandle {
@@ -66,12 +83,11 @@ struct State {
     next_search_id: u32,
     active_search: Option<u32>,
     downloads: Vec<DownloadInfo>,
-    download_sources: HashMap<FileHash, HashSet<Source>>,
     shared: Vec<SharedFileInfo>,
     hashing: Option<HashingProgress>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Identity {
     user_hash: UserHash,
 }
@@ -89,20 +105,49 @@ impl Engine {
     /// # Errors
     ///
     /// Fails when the data, incoming or temp folders cannot be created.
-    pub async fn start(config: Config) -> Result<Self> {
+    pub async fn start(mut config: Config) -> Result<Self> {
         for dir in [&config.data_dir, &config.incoming_dir, &config.temp_dir] {
             tokio::fs::create_dir_all(dir).await?;
         }
+        // Settings saved from the UI, except what the environment locks.
+        if let Some(saved) = persist::load::<SettingsUpdate>(&config.data_dir, SETTINGS_FILE) {
+            match saved.without_locked(&config).validate(&config) {
+                Ok(u) => u.apply(&mut config),
+                Err(e) => tracing::warn!(error = %e, "ignoring invalid settings.json"),
+            }
+        }
 
         let data_dir = config.data_dir.clone();
-        let user_hash = match persist::load::<Identity>(&data_dir, persist::IDENTITY) {
-            Some(id) => id.user_hash,
-            None => {
-                let hash = UserHash::new_emule(rand::random());
-                persist::save_blocking(&data_dir, persist::IDENTITY, &Identity { user_hash: hash });
-                hash
+        let user_hash = if config.rotate_user_hash {
+            // A fresh identity each run: peers cannot link this session to
+            // the previous one, even across IP changes.
+            UserHash::new_emule(rand::random())
+        } else {
+            match persist::load::<Identity>(&data_dir, persist::IDENTITY) {
+                Some(id) => id.user_hash,
+                None => {
+                    let hash = UserHash::new_emule(rand::random());
+                    persist::save_blocking(
+                        &data_dir,
+                        persist::IDENTITY,
+                        &Identity { user_hash: hash },
+                    );
+                    hash
+                }
             }
         };
+
+        let guard = Arc::new(NetGuard::new(config.allow_private_peers));
+        if let Ok(text) = std::fs::read_to_string(data_dir.join("ipfilter.dat")) {
+            let n = guard.load_ipfilter(&text);
+            tracing::info!(ranges = n, "ipfilter loaded");
+        }
+        let storage = Storage::open(&config.temp_dir, &config.incoming_dir)?;
+        let manager = DownloadManager::new(
+            storage,
+            config.max_peer_connections,
+            config.max_sessions_per_file,
+        );
 
         let mut servers: Vec<ServerInfo> =
             persist::load(&data_dir, persist::SERVERS).unwrap_or_default();
@@ -121,10 +166,20 @@ impl Engine {
             persist::load(&data_dir, persist::DOWNLOADS).unwrap_or_default();
 
         let (events, _) = broadcast::channel(256);
+        let (port_tx, _) = watch::channel(config.tcp_port);
+        let tcp_port = AtomicU16::new(config.tcp_port);
         let engine = Self {
             inner: Arc::new(Inner {
-                config,
+                rotate_at_start: config.rotate_user_hash,
+                config: RwLock::new(config),
                 user_hash,
+                guard,
+                downloads: manager,
+                tcp_port,
+                port_tx,
+                forwarded_port: AtomicU16::new(0),
+                skipped_plain_sources: AtomicU64::new(0),
+                tunnel_warned: AtomicBool::new(false),
                 state: Mutex::new(State {
                     servers,
                     downloads,
@@ -138,11 +193,29 @@ impl Engine {
         };
         engine.save_servers();
 
+        // Resume queued downloads.
+        let resumable: Vec<DownloadInfo> = engine
+            .state()
+            .downloads
+            .iter()
+            .filter(|d| matches!(d.state, DownloadState::Queued | DownloadState::Downloading))
+            .cloned()
+            .collect();
+        for d in resumable {
+            if let Err(e) = engine.inner.downloads.activate(&engine, &d) {
+                engine.mark_download_error(d.hash, &format!("cannot open partial file: {e}"));
+            }
+        }
+
+        if let Some(path) = engine.config().port_file {
+            tokio::spawn(engine.clone().port_file_loop(path));
+        }
         tokio::spawn(listener::run(engine.clone()));
         tokio::spawn(engine.clone().source_requery_loop());
+        tokio::spawn(engine.clone().scheduler_loop());
         engine.rescan_shared();
 
-        if engine.inner.config.auto_connect && !engine.state().servers.is_empty() {
+        if engine.config().auto_connect && !engine.state().servers.is_empty() {
             engine.connect(None)?;
         }
 
@@ -166,12 +239,81 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn config(&self) -> &Config {
-        &self.inner.config
+    /// A snapshot of the current configuration.
+    pub(crate) fn config(&self) -> Config {
+        self.inner
+            .config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn user_hash(&self) -> UserHash {
         self.inner.user_hash
+    }
+
+    pub(crate) fn guard(&self) -> &Arc<NetGuard> {
+        &self.inner.guard
+    }
+
+    pub(crate) fn downloads_manager(&self) -> &DownloadManager {
+        &self.inner.downloads
+    }
+
+    /// Peer port in use (may change when the VPN forwards a new one).
+    pub(crate) fn tcp_port(&self) -> u16 {
+        self.inner.tcp_port.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn port_watch(&self) -> watch::Receiver<u16> {
+        self.inner.port_tx.subscribe()
+    }
+
+    /// Our address as peers see it (HighID only).
+    pub(crate) fn public_addr(&self) -> Option<SocketAddrV4> {
+        let (id, _) = self.current_client_id_and_server();
+        id.ip().map(|ip| SocketAddrV4::new(ip, self.tcp_port()))
+    }
+
+    /// Our hello for peers.
+    pub(crate) fn our_hello(&self) -> HelloInfo {
+        let (id, server) = self.current_client_id_and_server();
+        HelloInfo::ours(
+            self.inner.user_hash,
+            id,
+            self.tcp_port(),
+            &self.config().nickname,
+            server,
+            self.config().obfuscation.crypt_flags(),
+        )
+    }
+
+    /// Refuses network activity when the required interface (VPN tunnel)
+    /// is missing. Defence in depth on top of the VPN container's kill switch.
+    pub(crate) fn ensure_tunnel(&self) -> std::result::Result<(), String> {
+        let Some(iface) = &self.config().require_interface else {
+            return Ok(());
+        };
+        if interface_up(iface) {
+            if self.inner.tunnel_warned.swap(false, Ordering::AcqRel) {
+                self.log("info", format!("interface {iface} is up again"));
+                self.emit(Event::SecurityChanged);
+            }
+            Ok(())
+        } else {
+            if !self.inner.tunnel_warned.swap(true, Ordering::AcqRel) {
+                self.log(
+                    "error",
+                    format!("interface {iface} is down: all eD2k traffic is blocked"),
+                );
+                self.emit(Event::SecurityChanged);
+            }
+            Err(format!("interface {iface} is down"))
+        }
+    }
+
+    pub(crate) fn send_to_server(&self, msg: ClientToServer) -> Result<()> {
+        self.send_now(msg)
     }
 
     fn emit(&self, event: Event) {
@@ -197,7 +339,7 @@ impl Engine {
         self.conn_slot().as_ref().map(|c| c.cmd_tx.clone())
     }
 
-    fn is_logged_in(&self) -> bool {
+    pub(crate) fn is_logged_in(&self) -> bool {
         matches!(self.state().connection, ConnectionStatus::Connected { .. })
     }
 
@@ -217,20 +359,12 @@ impl Engine {
 
     fn save_servers(&self) {
         let servers = self.state().servers.clone();
-        persist::save_in_background(
-            self.inner.config.data_dir.clone(),
-            persist::SERVERS,
-            servers,
-        );
+        persist::save_in_background(&self.config().data_dir, persist::SERVERS, servers);
     }
 
     fn save_downloads(&self) {
         let downloads = self.state().downloads.clone();
-        persist::save_in_background(
-            self.inner.config.data_dir.clone(),
-            persist::DOWNLOADS,
-            downloads,
-        );
+        persist::save_in_background(&self.config().data_dir, persist::DOWNLOADS, downloads);
     }
 
     /// Receives every [`Event`] from now on.
@@ -246,13 +380,13 @@ impl Engine {
     pub fn status(&self) -> Status {
         let st = self.state();
         Status {
-            nickname: self.inner.config.nickname.clone(),
+            nickname: self.config().nickname,
             user_hash: self.inner.user_hash.to_hex(),
             connection: st.connection.clone(),
             shared_files: st.shared.len(),
             downloads: st.downloads.len(),
             hashing: st.hashing.clone(),
-            tcp_port: self.inner.config.tcp_port,
+            tcp_port: self.tcp_port(),
         }
     }
 
@@ -327,12 +461,14 @@ impl Engine {
                     s.description = e.description.or(s.description.take());
                     s.users = e.users.or(s.users);
                     s.files = e.files.or(s.files);
+                    s.obfuscation_port = e.obfuscation_port.or(s.obfuscation_port);
                 } else if st.servers.len() < MAX_SERVERS {
                     let mut s = ServerInfo::new(e.addr.ip().to_string(), e.addr.port());
                     s.name = e.name;
                     s.description = e.description;
                     s.users = e.users;
                     s.files = e.files;
+                    s.obfuscation_port = e.obfuscation_port;
                     st.servers.push(s);
                     added += 1;
                 }
@@ -433,6 +569,20 @@ impl Engine {
         (id, addr)
     }
 
+    /// Records an obfuscation port learnt from a UDP status reply.
+    pub(crate) fn set_server_obfuscation_port(&self, server_id: &str, port: u16) {
+        if let Some(s) = self.state().servers.iter_mut().find(|s| s.id == server_id) {
+            s.obfuscation_port = Some(port);
+        }
+        self.save_servers();
+        self.emit(Event::ServersChanged);
+    }
+
+    /// IP of the server we are connected or connecting to.
+    pub(crate) fn server_ip(&self) -> Option<Ipv4Addr> {
+        self.state().server_addr.map(|a| *a.ip())
+    }
+
     pub(crate) fn on_tcp_connected(&self, generation: u64, addr: SocketAddrV4) {
         let mut st = self.state();
         if st.conn_generation == generation {
@@ -440,7 +590,13 @@ impl Engine {
         }
     }
 
-    pub(crate) fn on_logged_in(&self, generation: u64, client_id: ClientId) {
+    pub(crate) fn on_logged_in(
+        &self,
+        generation: u64,
+        client_id: ClientId,
+        obfuscated: bool,
+        obfuscation_port: Option<u16>,
+    ) {
         {
             let mut st = self.state();
             if st.conn_generation != generation {
@@ -457,6 +613,9 @@ impl Engine {
                 .find(|s| s.id == server_id)
                 .and_then(|s| {
                     s.failures = 0;
+                    if obfuscation_port.is_some() {
+                        s.obfuscation_port = obfuscation_port;
+                    }
                     s.name.clone()
                 });
             st.connection = ConnectionStatus::Connected {
@@ -466,6 +625,7 @@ impl Engine {
                 low_id: client_id.is_low_id(),
                 users: 0,
                 files: 0,
+                obfuscated,
             };
         }
         if client_id.is_low_id() {
@@ -473,7 +633,8 @@ impl Engine {
                 "warn",
                 format!(
                     "connected with LowID {} — TCP port {} is not reachable from the internet",
-                    client_id.0, self.inner.config.tcp_port
+                    client_id.0,
+                    self.tcp_port()
                 ),
             );
         } else {
@@ -515,7 +676,7 @@ impl Engine {
         self.save_servers();
         self.emit_status();
 
-        if self.inner.config.auto_connect {
+        if self.config().auto_connect {
             let engine = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(RECONNECT_DELAY).await;
@@ -530,6 +691,7 @@ impl Engine {
     pub(crate) fn on_server_message(&self, text: &str) {
         let at = now_secs();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            tracing::info!("server message: {line}");
             let msg = ServerMessage {
                 at,
                 text: line.to_owned(),
@@ -636,15 +798,15 @@ impl Engine {
         let mut msgs = vec![
             ClientToServer::OfferFiles {
                 client_id,
-                port: self.inner.config.tcp_port,
-                files: offer_list(&st.shared),
+                port: self.tcp_port(),
+                files: self.offer_list(&st.shared),
             },
             ClientToServer::GetServerList,
         ];
         msgs.extend(
             st.downloads
                 .iter()
-                .filter(|d| d.state == DownloadState::Queued)
+                .filter(|d| matches!(d.state, DownloadState::Queued | DownloadState::Downloading))
                 .take(MAX_SOURCE_REQUESTS_AT_LOGIN)
                 .map(|d| ClientToServer::GetSources {
                     hash: d.hash,
@@ -838,29 +1000,41 @@ impl Engine {
 
     // -- downloads ---------------------------------------------------------
 
-    /// The download queue.
+    /// The download queue with live progress.
     #[must_use]
     pub fn downloads(&self) -> Vec<DownloadInfo> {
-        let st = self.state();
-        st.downloads
-            .iter()
-            .map(|d| {
-                let mut d = d.clone();
-                d.sources = st
-                    .download_sources
-                    .get(&d.hash)
-                    .map_or(0, |s| u32::try_from(s.len()).unwrap_or(u32::MAX));
+        let list = self.state().downloads.clone();
+        list.into_iter()
+            .map(|mut d| {
+                if let Some(live) = self.inner.downloads.live(&d.hash) {
+                    d.transferred = live.transferred;
+                    d.speed = live.speed;
+                    d.sources = live.sources;
+                    d.queued_sources = live.queued;
+                    d.active_sources = live.active;
+                    d.parts = live.parts;
+                    if live.error.is_some() {
+                        d.error = live.error;
+                    }
+                    if d.state == DownloadState::Queued && live.speed > 0 {
+                        d.state = DownloadState::Downloading;
+                    }
+                } else if d.state == DownloadState::Complete {
+                    d.transferred = d.size;
+                }
                 d
             })
             .collect()
     }
 
-    /// Adds a file to the download queue.
+    /// Adds a file to the download queue and starts looking for it.
     ///
     /// # Errors
     ///
-    /// [`EngineError::InvalidInput`] for a bad link, empty name or zero size;
-    /// [`EngineError::AlreadyExists`] when the file is queued or shared.
+    /// [`EngineError::InvalidInput`] for a bad link, empty name, zero size or
+    /// not enough free space; [`EngineError::AlreadyExists`] when the file is
+    /// queued or shared; [`EngineError::Io`] when the partial file cannot be
+    /// created.
     pub fn add_download(&self, req: AddDownload) -> Result<DownloadInfo> {
         let (hash, name, size) = match req {
             AddDownload::Link { link } => match link.parse::<Ed2kLink>()? {
@@ -869,11 +1043,19 @@ impl Engine {
             },
             AddDownload::File { hash, name, size } => (hash, name, size),
         };
+        // The display name; the on-disk name is sanitised again at the end.
         let name = sanitize_file_name(&name);
         if name.is_empty() || size == 0 {
             return Err(EngineError::InvalidInput(
                 "file name and size are required".into(),
             ));
+        }
+        if let Some(free) = Storage::temp_free_space(&self.config().temp_dir)
+            && free < size
+        {
+            return Err(EngineError::InvalidInput(format!(
+                "not enough free space in temp ({free} bytes free, {size} needed)"
+            )));
         }
 
         let info = {
@@ -898,11 +1080,20 @@ impl Engine {
                 transferred: 0,
                 speed: 0,
                 sources: 0,
+                queued_sources: 0,
+                active_sources: 0,
+                parts: String::new(),
+                file_name: None,
+                error: None,
                 added_at: now_secs(),
             };
             st.downloads.push(info.clone());
             info
         };
+        if let Err(e) = self.inner.downloads.activate(self, &info) {
+            self.state().downloads.retain(|d| d.hash != hash);
+            return Err(EngineError::Io(e));
+        }
         self.save_downloads();
         self.emit(Event::DownloadsChanged);
         self.emit_status();
@@ -911,20 +1102,22 @@ impl Engine {
         Ok(info)
     }
 
-    /// Removes a download from the queue.
+    /// Removes a download from the queue and deletes its partial data.
+    /// Completed files in incoming are never touched.
     ///
     /// # Errors
     ///
     /// [`EngineError::NotFound`] when it is not queued.
     pub fn remove_download(&self, hash: FileHash) -> Result<()> {
-        {
+        let was_complete = {
             let mut st = self.state();
-            let before = st.downloads.len();
-            st.downloads.retain(|d| d.hash != hash);
-            if st.downloads.len() == before {
+            let Some(pos) = st.downloads.iter().position(|d| d.hash == hash) else {
                 return Err(EngineError::NotFound(format!("download {hash}")));
-            }
-            st.download_sources.remove(&hash);
+            };
+            st.downloads.remove(pos).state == DownloadState::Complete
+        };
+        if !was_complete {
+            self.inner.downloads.remove(&hash);
         }
         self.save_downloads();
         self.emit(Event::DownloadsChanged);
@@ -936,9 +1129,10 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`EngineError::NotFound`] when it is not queued.
+    /// [`EngineError::NotFound`] when it is not queued; [`EngineError::Io`]
+    /// when the partial file cannot be reopened.
     pub fn set_paused(&self, hash: FileHash, paused: bool) -> Result<()> {
-        let resumed_size = {
+        let info = {
             let mut st = self.state();
             let d = st
                 .downloads
@@ -953,29 +1147,118 @@ impl Engine {
             } else {
                 DownloadState::Queued
             };
-            (!paused).then_some(d.size)
+            if !paused {
+                d.error = None;
+            }
+            d.clone()
         };
+        if paused {
+            self.inner.downloads.deactivate(&hash);
+        } else {
+            self.inner.downloads.activate(self, &info)?;
+            let _ = self.send_now(ClientToServer::GetSources {
+                hash,
+                size: info.size,
+            });
+        }
         self.save_downloads();
         self.emit(Event::DownloadsChanged);
-        if let Some(size) = resumed_size {
-            let _ = self.send_now(ClientToServer::GetSources { hash, size });
-        }
         Ok(())
     }
 
     pub(crate) fn on_found_sources(&self, hash: FileHash, sources: Vec<Source>) {
-        let changed = {
-            let mut st = self.state();
-            if !st.downloads.iter().any(|d| d.hash == hash) {
-                return;
-            }
-            let set = st.download_sources.entry(hash).or_default();
-            let before = set.len();
-            set.extend(sources);
-            set.len() != before
+        let Some(server) = self.state().server_addr else {
+            return;
         };
-        if changed {
+        let (added, skipped) = self
+            .inner
+            .downloads
+            .add_sources(self, &hash, sources, server);
+        if skipped > 0 {
+            self.inner
+                .skipped_plain_sources
+                .fetch_add(skipped as u64, Ordering::Relaxed);
+        }
+        if added > 0 {
             self.emit(Event::DownloadsChanged);
+        }
+    }
+
+    pub(crate) fn on_corrupt_part(&self, name: &str, part: usize, bad: &[Ipv4Addr]) {
+        self.log(
+            "warn",
+            format!("part {part} of \"{name}\" failed its hash check; downloading it again"),
+        );
+        DownloadManager::corrupt_contributors(self, bad);
+        self.emit(Event::SecurityChanged);
+    }
+
+    fn mark_download_error(&self, hash: FileHash, error: &str) {
+        {
+            let mut st = self.state();
+            if let Some(d) = st.downloads.iter_mut().find(|d| d.hash == hash) {
+                d.state = DownloadState::Error;
+                d.error = Some(error.to_owned());
+            }
+        }
+        self.log("error", error.to_owned());
+        self.save_downloads();
+        self.emit(Event::DownloadsChanged);
+    }
+
+    /// Every part verified: move the file into incoming.
+    pub(crate) fn on_download_finished(&self, hash: FileHash) {
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || match engine.inner.downloads.finalize(&hash) {
+            Ok(file_name) => {
+                {
+                    let mut st = engine.state();
+                    if let Some(d) = st.downloads.iter_mut().find(|d| d.hash == hash) {
+                        d.state = DownloadState::Complete;
+                        d.transferred = d.size;
+                        d.file_name = Some(file_name.clone());
+                        d.error = None;
+                    }
+                }
+                engine.log("info", format!("download complete: {file_name}"));
+                engine.save_downloads();
+                engine.emit(Event::DownloadsChanged);
+                engine.rescan_shared();
+            }
+            Err(e) => engine
+                .mark_download_error(hash, &format!("cannot move finished file to incoming: {e}")),
+        });
+    }
+
+    async fn scheduler_loop(self) {
+        let mut tick = tokio::time::interval(SCHEDULE_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut n: u32 = 0;
+        let mut last_live = String::new();
+        loop {
+            tick.tick().await;
+            n = n.wrapping_add(1);
+            if self.ensure_tunnel().is_ok() {
+                self.inner.downloads.schedule(&self);
+            }
+            if n.is_multiple_of(SAVE_EVERY_TICKS) {
+                self.inner.downloads.save_dirty();
+            }
+            // Push progress to the UI only when something moved.
+            let live: String = self
+                .downloads()
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{}:{}:{}:{};",
+                        d.transferred, d.speed, d.sources, d.active_sources
+                    )
+                })
+                .collect();
+            if live != last_live {
+                last_live = live;
+                self.emit(Event::DownloadsChanged);
+            }
         }
     }
 
@@ -992,7 +1275,7 @@ impl Engine {
                 .state()
                 .downloads
                 .iter()
-                .filter(|d| d.state == DownloadState::Queued)
+                .filter(|d| matches!(d.state, DownloadState::Queued | DownloadState::Downloading))
                 .map(|d| (d.hash, d.size))
                 .collect();
             for (hash, size) in wanted {
@@ -1007,6 +1290,218 @@ impl Engine {
                 tokio::time::sleep(SOURCE_REQUEST_SPACING).await;
             }
         }
+    }
+
+    /// Follows the port the VPN forwards (gluetun rewrites the file when the
+    /// lease changes). On change the listener rebinds and we log in again so
+    /// the server learns the new port.
+    async fn port_file_loop(self, path: std::path::PathBuf) {
+        let mut tick = tokio::time::interval(PORT_FILE_POLL);
+        loop {
+            tick.tick().await;
+            let Ok(text) = tokio::fs::read_to_string(&path).await else {
+                continue;
+            };
+            let Some(port) = text.trim().parse::<u16>().ok().filter(|p| *p >= 1024) else {
+                continue;
+            };
+            self.inner.forwarded_port.store(port, Ordering::Release);
+            if port == self.tcp_port() {
+                continue;
+            }
+            self.inner.tcp_port.store(port, Ordering::Release);
+            let _ = self.inner.port_tx.send(port);
+            self.log("info", format!("VPN forwarded port is now {port}"));
+            self.emit(Event::SecurityChanged);
+            let reconnect = match &self.state().connection {
+                ConnectionStatus::Connected { server_id, .. }
+                | ConnectionStatus::Connecting { server_id } => Some(server_id.clone()),
+                ConnectionStatus::Disconnected => None,
+            };
+            if let Some(id) = reconnect
+                && let Err(e) = self.connect(Some(&id))
+            {
+                self.log("warn", format!("reconnect after port change failed: {e}"));
+            }
+        }
+    }
+
+    // -- settings ----------------------------------------------------------
+
+    /// Editable settings with their locks and limits.
+    #[must_use]
+    pub fn settings(&self) -> SettingsView {
+        let c = self.config();
+        let mut restart_required = Vec::new();
+        if c.rotate_user_hash != self.inner.rotate_at_start {
+            restart_required.push("rotateUserHash");
+        }
+        SettingsView {
+            values: Settings::from_config(&c),
+            locked: c.locked.iter().copied().collect(),
+            restart_required,
+            fixed: FixedSettings {
+                data_dir: c.data_dir.display().to_string(),
+                incoming_dir: c.incoming_dir.display().to_string(),
+                temp_dir: c.temp_dir.display().to_string(),
+                require_interface: c.require_interface.clone(),
+                port_from_vpn: c.port_file.is_some(),
+            },
+            limits: settings::limits(),
+        }
+    }
+
+    /// Changes settings, saves them and applies what can be applied live.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::InvalidInput`] when a field is locked by the
+    /// environment or a value is out of range.
+    pub fn update_settings(&self, update: SettingsUpdate) -> Result<SettingsView> {
+        let before = self.config();
+        if let Some(f) = update
+            .fields()
+            .into_iter()
+            .find(|f| before.locked.contains(f))
+        {
+            return Err(EngineError::InvalidInput(format!(
+                "«{f}» está fijado en docker-compose.yml; quita esa variable para gestionarlo desde aquí"
+            )));
+        }
+        let update = update
+            .validate(&before)
+            .map_err(EngineError::InvalidInput)?;
+        let after = {
+            let mut c = self
+                .inner
+                .config
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            update.apply(&mut c);
+            c.clone()
+        };
+
+        // Persist on top of what was saved before.
+        let saved =
+            persist::load::<SettingsUpdate>(&after.data_dir, SETTINGS_FILE).unwrap_or_default();
+        let merged = update.merged_over(saved).without_locked(&after);
+        persist::save_in_background(&after.data_dir, SETTINGS_FILE, merged);
+
+        // Live effects.
+        if after.max_sessions_per_file != before.max_sessions_per_file {
+            self.inner
+                .downloads
+                .set_per_file(after.max_sessions_per_file);
+        }
+        if after.max_peer_connections != before.max_peer_connections {
+            self.inner
+                .downloads
+                .set_max_connections(after.max_peer_connections);
+        }
+        if after.shared_dirs != before.shared_dirs
+            || after.announce_shared != before.announce_shared
+        {
+            self.rescan_shared();
+        }
+        if !after.rotate_user_hash && self.inner.rotate_at_start {
+            // Keep this session's identity from now on.
+            persist::save_in_background(
+                &after.data_dir,
+                persist::IDENTITY,
+                Identity {
+                    user_hash: self.inner.user_hash,
+                },
+            );
+        }
+        let port_changed = after.tcp_port != before.tcp_port && after.port_file.is_none();
+        if port_changed {
+            self.inner.tcp_port.store(after.tcp_port, Ordering::Release);
+            let _ = self.inner.port_tx.send(after.tcp_port);
+        }
+        // A new nickname, port or obfuscation policy reaches the server on
+        // the next login.
+        let relogin = port_changed
+            || after.nickname != before.nickname
+            || after.obfuscation != before.obfuscation;
+        if relogin {
+            let current = match &self.state().connection {
+                ConnectionStatus::Connected { server_id, .. }
+                | ConnectionStatus::Connecting { server_id } => Some(server_id.clone()),
+                ConnectionStatus::Disconnected => None,
+            };
+            if let Some(id) = current {
+                let _ = self.connect(Some(&id));
+            }
+        }
+
+        self.log("info", "settings saved");
+        self.emit(Event::SettingsChanged);
+        self.emit(Event::SecurityChanged);
+        self.emit_status();
+        Ok(self.settings())
+    }
+
+    // -- security ----------------------------------------------------------
+
+    /// Security and privacy status.
+    #[must_use]
+    pub fn security_status(&self) -> SecurityStatus {
+        let g = &self.inner.guard;
+        let load = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        let fwd = self.inner.forwarded_port.load(Ordering::Acquire);
+        SecurityStatus {
+            obfuscation: self.config().obfuscation,
+            tunnel: self
+                .config()
+                .require_interface
+                .as_ref()
+                .map(|i| TunnelStatus {
+                    interface: i.clone(),
+                    up: interface_up(i),
+                }),
+            tcp_port: self.tcp_port(),
+            forwarded_port: (fwd != 0).then_some(fwd),
+            rotate_user_hash: self.config().rotate_user_hash,
+            announce_shared: self.config().announce_shared,
+            ipfilter_ranges: g.filter_len(),
+            bans: g.bans(),
+            counters: SecurityCounters {
+                rejected_not_public: load(&g.stats.rejected_not_public),
+                rejected_filtered: load(&g.stats.rejected_filtered),
+                rejected_banned: load(&g.stats.rejected_banned),
+                rejected_plain: load(&g.stats.rejected_plain),
+                rejected_limit: load(&g.stats.rejected_limit),
+                handshake_failures: load(&g.stats.handshake_failures),
+                protocol_violations: load(&g.stats.protocol_violations),
+                corrupt_parts: load(&g.stats.corrupt_parts),
+                skipped_plain_sources: load(&self.inner.skipped_plain_sources),
+            },
+            incoming_dir: self.config().incoming_dir.display().to_string(),
+        }
+    }
+
+    /// Lifts a ban.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::InvalidInput`] for a bad address,
+    /// [`EngineError::NotFound`] when it is not banned.
+    pub fn unban(&self, ip: &str) -> Result<()> {
+        let ip: Ipv4Addr = ip
+            .parse()
+            .map_err(|_| EngineError::InvalidInput("not an IPv4 address".into()))?;
+        if self.inner.guard.unban(ip) {
+            self.emit(Event::SecurityChanged);
+            Ok(())
+        } else {
+            Err(EngineError::NotFound(format!("ban for {ip}")))
+        }
+    }
+
+    /// Saves download progress (call on shutdown).
+    pub fn shutdown(&self) {
+        self.disconnect();
+        self.inner.downloads.save_all();
     }
 
     // -- shared files ------------------------------------------------------
@@ -1038,21 +1533,50 @@ impl Engine {
     pub(crate) fn set_shared(&self, files: Vec<SharedFileInfo>) {
         let count = files.len();
         let (client_id, _) = self.current_client_id_and_server();
-        let offer = offer_list(&files);
+        let offer = self.offer_list(&files);
         self.state().shared = files;
         self.emit(Event::SharedChanged);
         self.emit_status();
-        self.log("info", format!("sharing {count} files"));
+        self.log("info", format!("{count} files in shared folders"));
         let _ = self.send_now(ClientToServer::OfferFiles {
             client_id,
-            port: self.inner.config.tcp_port,
+            port: self.tcp_port(),
             files: offer,
         });
+    }
+
+    /// Files we publish. Empty unless announcing is enabled: we do not serve
+    /// uploads yet, so publishing would only expose what we have.
+    fn offer_list(&self, shared: &[SharedFileInfo]) -> Vec<OfferedFile> {
+        if self.config().announce_shared {
+            offer_list(shared)
+        } else {
+            Vec::new()
+        }
     }
 
     pub(crate) fn is_current_connection(&self, generation: u64) -> bool {
         self.is_current(generation)
     }
+}
+
+/// True when a network interface exists and is not administratively down.
+fn interface_up(name: &str) -> bool {
+    // Interface names are short alphanumerics; refuse anything else so the
+    // value cannot steer the path.
+    if name.is_empty()
+        || name.len() > 15
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    let base = std::path::Path::new("/sys/class/net").join(name);
+    if !base.exists() {
+        return false;
+    }
+    std::fs::read_to_string(base.join("operstate")).map_or(true, |s| s.trim() != "down")
 }
 
 fn offer_list(shared: &[SharedFileInfo]) -> Vec<OfferedFile> {

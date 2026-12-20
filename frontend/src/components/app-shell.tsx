@@ -1,10 +1,27 @@
 import type { ReactNode } from 'react'
-import { ArrowDownUp, FolderOpen, Moon, Search, Server, Sun, Wifi, WifiOff } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import {
+  ArrowDownUp,
+  FolderOpen,
+  ScrollText,
+  Moon,
+  Search,
+  Server,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldQuestion,
+  Sun,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ConnectionControl } from '@/components/connection-control'
+import { api } from '@/lib/api'
+import { securityLevel, useSecurity } from '@/lib/security'
 import { useLive } from '@/lib/events'
 import { formatNumber } from '@/lib/format'
 import type { Page } from '@/lib/router'
@@ -16,6 +33,9 @@ const NAV: { page: Page; label: string; icon: typeof Server }[] = [
   { page: 'buscar', label: 'Buscar', icon: Search },
   { page: 'transferencias', label: 'Transferencias', icon: ArrowDownUp },
   { page: 'compartidos', label: 'Compartidos', icon: FolderOpen },
+  { page: 'seguridad', label: 'Seguridad', icon: ShieldCheck },
+  { page: 'registro', label: 'Registro', icon: ScrollText },
+  { page: 'configuracion', label: 'Configuración', icon: Settings },
 ]
 
 export function AppShell({
@@ -29,6 +49,10 @@ export function AppShell({
 }) {
   const { status, online } = useLive()
   const { theme, toggle } = useTheme()
+  const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
+  // The log window only exists while auditing is on (or while you are on it,
+  // so switching auditing off does not yank the page away).
+  const nav = NAV.filter((n) => n.page !== 'registro' || settings.data?.values.auditLog || page === 'registro')
 
   const counts: Partial<Record<Page, number>> = {
     transferencias: status?.downloads,
@@ -38,17 +62,15 @@ export function AppShell({
   return (
     <div className="flex h-svh overflow-hidden">
       <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border hidden w-56 shrink-0 flex-col border-r md:flex">
-        <div className="flex h-14 items-center gap-2 px-4">
-          <div className="bg-primary text-primary-foreground grid size-8 place-items-center rounded-lg font-bold">
-            m
-          </div>
+        <div className="flex h-14 items-center gap-2.5 px-3">
+          <img src="/logo-head.png" alt="" className="size-10 shrink-0" width={40} height={40} />
           <div className="leading-tight">
             <div className="font-semibold">rustmule</div>
             <div className="text-muted-foreground text-xs">cliente eD2k</div>
           </div>
         </div>
         <nav className="flex flex-1 flex-col gap-1 p-2">
-          {NAV.map(({ page: p, label, icon: Icon }) => (
+          {nav.map(({ page: p, label, icon: Icon }) => (
             <button
               key={p}
               type="button"
@@ -79,7 +101,7 @@ export function AppShell({
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
           <nav className="flex gap-1 md:hidden">
-            {NAV.map(({ page: p, label, icon: Icon }) => (
+            {nav.map(({ page: p, label, icon: Icon }) => (
               <Button
                 key={p}
                 size="icon-sm"
@@ -100,6 +122,7 @@ export function AppShell({
                 </span>
               </Badge>
             ) : null}
+            <SecurityBadge onClick={() => onNavigate('seguridad')} />
             <Tooltip>
               <TooltipTrigger asChild>
                 <span
@@ -131,6 +154,40 @@ export function AppShell({
   )
 }
 
+function SecurityBadge({ onClick }: { onClick: () => void }) {
+  const sec = useSecurity()
+  const level = securityLevel(sec.data)
+  const Icon = level === 'ok' ? ShieldCheck : level === 'bad' ? ShieldAlert : ShieldQuestion
+  const text =
+    level === 'ok'
+      ? 'Protegido: túnel VPN activo y ofuscación obligatoria'
+      : level === 'bad'
+        ? 'Túnel VPN caído: todo el tráfico eD2k está bloqueado'
+        : level === 'warn'
+          ? 'Sin VPN obligatoria: tu IP real es visible'
+          : 'Comprobando…'
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onClick}
+          aria-label="Estado de seguridad"
+          className={cn(
+            level === 'ok' && 'text-success',
+            level === 'warn' && 'text-warning',
+            level === 'bad' && 'text-destructive',
+          )}
+        >
+          <Icon />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{text}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 function StatusLine() {
   const { status } = useLive()
   const c = status?.connection
@@ -143,7 +200,7 @@ function StatusLine() {
         {formatNumber(c.files)} archivos
       </span>
       <span className="ml-auto">
-        ID {c.clientId} ({c.lowId ? 'LowID' : 'HighID'})
+        {c.obfuscated ? 'Cifrado · ' : 'Sin cifrar · '}ID {c.clientId} ({c.lowId ? 'LowID' : 'HighID'})
       </span>
     </>
   )

@@ -1,4 +1,29 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// Whether connections must be obfuscated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ObfuscationMode {
+    /// Only obfuscated connections, to servers and peers alike.
+    Required,
+    /// Obfuscate when the other side can; fall back to plain otherwise.
+    Preferred,
+}
+
+impl ObfuscationMode {
+    /// Crypt-layer bits we announce.
+    #[must_use]
+    pub fn crypt_flags(self) -> u8 {
+        use ed2k_proto::peer::crypt_flags::{REQUESTED, REQUIRED, SUPPORTED};
+        match self {
+            Self::Required => SUPPORTED | REQUESTED | REQUIRED,
+            Self::Preferred => SUPPORTED | REQUESTED,
+        }
+    }
+}
 
 /// Engine configuration.
 #[derive(Clone, Debug)]
@@ -21,6 +46,30 @@ pub struct Config {
     pub bootstrap_servers: Vec<String>,
     /// Connect to the first server on start.
     pub auto_connect: bool,
+    /// Obfuscation policy.
+    pub obfuscation: ObfuscationMode,
+    /// Network interface that must exist before any eD2k traffic (e.g. the
+    /// VPN's `tun0`). `None` disables the check.
+    pub require_interface: Option<String>,
+    /// File holding the port forwarded by the VPN (gluetun writes one).
+    pub port_file: Option<PathBuf>,
+    /// Use a fresh user hash on every start so peers cannot link sessions.
+    pub rotate_user_hash: bool,
+    /// Publish completed files to the server. Off until uploads exist.
+    pub announce_shared: bool,
+    /// Allow LAN/loopback peers (tests and private networks only).
+    pub allow_private_peers: bool,
+    /// Concurrent outgoing peer connections.
+    pub max_peer_connections: usize,
+    /// Concurrent sessions per download.
+    pub max_sessions_per_file: usize,
+    /// Keep an audit log (UI log window and `audit.log`).
+    pub audit_log: bool,
+    /// Include debug-level protocol detail in the audit log.
+    pub audit_verbose: bool,
+    /// Settings fixed by environment variables ([`crate::model::Settings`]
+    /// field names). The web UI cannot change them.
+    pub locked: BTreeSet<&'static str>,
 }
 
 impl Default for Config {
@@ -35,6 +84,17 @@ impl Default for Config {
             shared_dirs: Vec::new(),
             bootstrap_servers: Vec::new(),
             auto_connect: false,
+            obfuscation: ObfuscationMode::Required,
+            require_interface: None,
+            port_file: None,
+            rotate_user_hash: true,
+            announce_shared: false,
+            allow_private_peers: false,
+            max_peer_connections: 40,
+            max_sessions_per_file: 6,
+            audit_log: false,
+            audit_verbose: false,
+            locked: BTreeSet::new(),
         }
     }
 }
@@ -50,10 +110,36 @@ impl Config {
     /// | `RUSTMULE_SHARED_DIRS` | extra shared folders, comma-separated |
     /// | `RUSTMULE_SERVERS` | bootstrap servers, `host:port`, comma-separated |
     /// | `RUSTMULE_AUTO_CONNECT` | `true` to connect on start |
+    /// | `RUSTMULE_OBFUSCATION` | `required` (default) or `preferred` |
+    /// | `RUSTMULE_REQUIRE_INTERFACE` | interface that must be up, e.g. `tun0` |
+    /// | `RUSTMULE_PORT_FILE` | file with the VPN-forwarded port |
+    /// | `RUSTMULE_ROTATE_USERHASH` | `false` to keep one identity |
+    /// | `RUSTMULE_ANNOUNCE_SHARED` | `true` to publish completed files |
+    /// | `RUSTMULE_ALLOW_PRIVATE_PEERS` | `true` for LAN/loopback peers |
+    /// | `RUSTMULE_MAX_CONNECTIONS` | outgoing peer connections |
     #[must_use]
     pub fn from_env() -> Self {
         let mut c = Self::default();
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        // Each setting the environment fixes is locked against UI changes.
+        for (env, field) in [
+            ("RUSTMULE_NICK", "nickname"),
+            ("RUSTMULE_AUTO_CONNECT", "autoConnect"),
+            ("RUSTMULE_TCP_PORT", "tcpPort"),
+            ("RUSTMULE_PORT_FILE", "tcpPort"),
+            ("RUSTMULE_OBFUSCATION", "obfuscation"),
+            ("RUSTMULE_ROTATE_USERHASH", "rotateUserHash"),
+            ("RUSTMULE_ANNOUNCE_SHARED", "announceShared"),
+            ("RUSTMULE_SHARED_DIRS", "sharedDirs"),
+            ("RUSTMULE_MAX_CONNECTIONS", "maxPeerConnections"),
+            ("RUSTMULE_MAX_SESSIONS_PER_FILE", "maxSessionsPerFile"),
+            ("RUSTMULE_AUDIT_LOG", "auditLog"),
+            ("RUSTMULE_AUDIT_VERBOSE", "auditVerbose"),
+        ] {
+            if var(env).is_some() {
+                c.locked.insert(field);
+            }
+        }
         let list = |v: String| {
             v.split(',')
                 .map(str::trim)
@@ -86,8 +172,40 @@ impl Config {
         if let Some(v) = var("RUSTMULE_SERVERS") {
             c.bootstrap_servers = list(v);
         }
+        let flag =
+            |v: String| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
         if let Some(v) = var("RUSTMULE_AUTO_CONNECT") {
-            c.auto_connect = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+            c.auto_connect = flag(v);
+        }
+        if let Some(v) = var("RUSTMULE_OBFUSCATION") {
+            c.obfuscation = if v.eq_ignore_ascii_case("preferred") {
+                ObfuscationMode::Preferred
+            } else {
+                ObfuscationMode::Required
+            };
+        }
+        c.require_interface = var("RUSTMULE_REQUIRE_INTERFACE");
+        c.port_file = var("RUSTMULE_PORT_FILE").map(PathBuf::from);
+        if let Some(v) = var("RUSTMULE_ROTATE_USERHASH") {
+            c.rotate_user_hash = flag(v);
+        }
+        if let Some(v) = var("RUSTMULE_ANNOUNCE_SHARED") {
+            c.announce_shared = flag(v);
+        }
+        if let Some(v) = var("RUSTMULE_ALLOW_PRIVATE_PEERS") {
+            c.allow_private_peers = flag(v);
+        }
+        if let Some(v) = var("RUSTMULE_MAX_CONNECTIONS").and_then(|v| v.parse().ok()) {
+            c.max_peer_connections = v;
+        }
+        if let Some(v) = var("RUSTMULE_MAX_SESSIONS_PER_FILE").and_then(|v| v.parse().ok()) {
+            c.max_sessions_per_file = v;
+        }
+        if let Some(v) = var("RUSTMULE_AUDIT_LOG") {
+            c.audit_log = flag(v);
+        }
+        if let Some(v) = var("RUSTMULE_AUDIT_VERBOSE") {
+            c.audit_verbose = flag(v);
         }
         c
     }

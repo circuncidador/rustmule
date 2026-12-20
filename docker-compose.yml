@@ -1,28 +1,97 @@
+# rustmule with its eD2k traffic locked inside a ProtonVPN tunnel.
+#
+#   cp .env.example .env      # fill in your ProtonVPN WireGuard key
+#   docker compose up -d --build
+#
+# How the pieces fit:
+#   - gluetun owns the network. It brings up the VPN, keeps a firewall that
+#     drops everything outside the tunnel (kill switch), and asks ProtonVPN
+#     for a forwarded port (needed for HighID).
+#   - backend shares gluetun's network namespace (network_mode below): it has
+#     no network of its own, so if the VPN drops it simply goes offline. It
+#     also refuses to send anything unless tun0 exists, and follows the
+#     forwarded port gluetun writes.
+#   - frontend serves the web UI and proxies /api to the backend through
+#     gluetun. Both web UI and API are bound to 127.0.0.1 only.
+#   - tailscale (optional, off by default): `docker compose --profile tailscale up -d`
+#     publishes the web UI inside your tailnet only.
+
 services:
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: protonvpn
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${PROTONVPN_WIREGUARD_PRIVATE_KEY:?set it in .env}
+      SERVER_COUNTRIES: ${PROTONVPN_COUNTRIES:-Switzerland,Netherlands}
+      # Only servers that allow P2P and port forwarding.
+      PORT_FORWARD_ONLY: "on"
+      VPN_PORT_FORWARDING: "on"
+      # Hand the forwarded port to rustmule through the shared volume. (The
+      # old status file is deprecated in gluetun and goes away in v4.)
+      VPN_PORT_FORWARDING_UP_COMMAND: /bin/sh -c "echo {{PORT}} > /gluetun-state/forwarded_port"
+      VPN_PORT_FORWARDING_DOWN_COMMAND: /bin/sh -c "rm -f /gluetun-state/forwarded_port"
+      # Let the frontend container reach the API through gluetun's firewall.
+      FIREWALL_INPUT_PORTS: "8080"
+      # DNS over TLS inside the tunnel, no leaks to your ISP's resolver.
+      DOT: "on"
+      BLOCK_MALICIOUS: "on"
+      TZ: ${TZ:-Europe/Madrid}
+      # If the tunnel connects but transfers stall (seen on some WSL2 and
+      # home routers), lower the MTU: WIREGUARD_MTU=1280 in .env.
+      WIREGUARD_MTU: ${WIREGUARD_MTU:-1420}
+    volumes:
+      - gluetun-state:/gluetun-state
+    ports:
+      # API, local only. Peer traffic needs no published port: it enters
+      # through the VPN's forwarded port.
+      - "127.0.0.1:8080:8080"
+
   backend:
     build: .
     image: rustmule-backend
     restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
     environment:
-      RUSTMULE_NICK: rustmule
-      # Servers added on first start, comma-separated host:port.
-      RUSTMULE_SERVERS: ""
-      RUSTMULE_AUTO_CONNECT: "false"
-      # Extra folders to share (mount them below too), comma-separated.
-      RUSTMULE_SHARED_DIRS: ""
-      RUST_LOG: info,rustmule_core=info
-    ports:
-      # Peer port: forward it on your router too, or you will get LowID.
-      - "4662:4662/tcp"
-      # Reserved for Kad / server UDP (not used yet).
-      - "4672:4672/udp"
-      # The API has no authentication yet: keep it on localhost.
-      - "127.0.0.1:8080:8080"
+      # Servers added on first start (host:port, comma-separated).
+      RUSTMULE_SERVERS: ${RUSTMULE_SERVERS:-}
+      # Nick, auto-connect, shared folders, limits… are set from the
+      # Configuración page. Any RUSTMULE_* variable set here locks that
+      # setting in the UI.
+      #
+      # Security policy (see README > Seguridad). Locked on purpose.
+      RUSTMULE_OBFUSCATION: required
+      RUSTMULE_REQUIRE_INTERFACE: tun0
+      RUSTMULE_PORT_FILE: /gluetun-state/forwarded_port
+      RUSTMULE_ROTATE_USERHASH: "true"
+      RUSTMULE_ANNOUNCE_SHARED: "false"
+      RUST_LOG: info
     volumes:
+      # One volume for temp + incoming so finished files are moved, not copied.
+      - ./data/downloads:/data/downloads
       - ./data/config:/data/config
-      - ./data/incoming:/data/incoming
-      - ./data/temp:/data/temp
-      # - D:/Musica:/shared/musica:ro   # then RUSTMULE_SHARED_DIRS: /shared/musica
+      - gluetun-state:/gluetun-state:ro
+      # Extra shared folders: mount them read-only here, then add the
+      # container path (e.g. /shared/musica) in Configuración.
+      # - D:/Musica:/shared/musica:ro
+    # Hardening: no root, no capabilities, read-only image, small /tmp.
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
 
   frontend:
     build: ./frontend
@@ -31,8 +100,32 @@ services:
     depends_on:
       - backend
     environment:
-      RUSTMULE_BACKEND: http://backend:8080
+      RUSTMULE_BACKEND: http://gluetun:8080
     ports:
-      # No login yet: only this machine can open the UI. Change to "3000:80"
-      # to reach it from your LAN once you trust everyone on it.
-      - "127.0.0.1:3000:80"
+      - "127.0.0.1:3000:8080"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Optional: reach the UI from your phone or laptop through Tailscale, with
+  # no open ports. Off unless started with `--profile tailscale`.
+  tailscale:
+    image: tailscale/tailscale:stable
+    profiles: ["tailscale"]
+    restart: unless-stopped
+    hostname: rustmule
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./tailscale:/config:ro
+    depends_on:
+      - frontend
+
+volumes:
+  gluetun-state:
+  tailscale-state:

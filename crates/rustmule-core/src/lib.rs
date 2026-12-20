@@ -6,14 +6,25 @@
 //! ([`Engine::subscribe`]) so front ends can stay in sync.
 
 mod config;
+mod crypt_stream;
+mod downloads;
 mod engine;
 mod error;
 mod listener;
 pub mod model;
+mod netguard;
+mod partmap;
+mod peer_session;
 mod persist;
 mod server_conn;
+pub mod settings;
 mod shared;
+mod storage;
 
-pub use config::Config;
+pub use config::{Config, ObfuscationMode};
 pub use engine::Engine;
 pub use error::{EngineError, Result};
+pub use netguard::BanInfo;
+
+#[cfg(test)]
+mod e2e_tests;

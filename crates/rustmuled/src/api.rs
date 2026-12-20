@@ -6,17 +6,23 @@
 
 use anyhow::Context;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use std::net::{IpAddr, SocketAddr};
+
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
+
+use crate::audit::{AUDIT_FILE, Audit, LogEntry};
 use bytes::Bytes;
 use ed2k_proto::FileHash;
 use rustmule_core::model::{
-    AddDownload, DownloadInfo, Event, SearchInfo, SearchRequest, ServerInfo, ServerMessage,
-    SharedFileInfo, Status,
+    AddDownload, DownloadInfo, Event, SearchInfo, SearchRequest, SecurityStatus, ServerInfo,
+    ServerMessage, SharedFileInfo, Status,
 };
+use rustmule_core::settings::{SettingsUpdate, SettingsView};
 use rustmule_core::{Engine, EngineError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,7 +32,11 @@ use tower_http::trace::TraceLayer;
 
 const SERVER_MET_LIMIT: usize = 4 * 1024 * 1024;
 
-pub(crate) fn router(engine: Engine, cors_origin: Option<&str>) -> anyhow::Result<Router> {
+pub(crate) fn router(
+    engine: Engine,
+    audit: Audit,
+    cors_origin: Option<&str>,
+) -> anyhow::Result<Router> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/status", get(status))
@@ -46,17 +56,24 @@ pub(crate) fn router(engine: Engine, cors_origin: Option<&str>) -> anyhow::Resul
         .route("/downloads/{hash}/resume", post(resume_download))
         .route("/shared", get(shared))
         .route("/shared/rescan", post(rescan_shared))
+        .route("/security", get(security))
+        .route("/settings", get(settings).put(update_settings))
+        .route("/security/bans/{ip}", delete(unban))
+        .route("/logs", get(logs))
+        .route("/logs/download", get(download_logs))
         .route("/ws", get(ws))
         .layer(DefaultBodyLimit::max(SERVER_MET_LIMIT))
+        .layer(Extension(audit))
         .with_state(engine);
 
     let mut app = Router::new()
         .nest("/api", api)
+        .layer(middleware::from_fn(local_only))
         .layer(TraceLayer::new_for_http());
 
     if let Some(origin) = cors_origin {
         let cors = CorsLayer::new()
-            .allow_methods([Method::GET, Method::POST, Method::DELETE])
+            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
             .allow_headers(Any);
         let cors = if origin == "*" {
             cors.allow_origin(Any)
@@ -70,6 +87,44 @@ pub(crate) fn router(engine: Engine, cors_origin: Option<&str>) -> anyhow::Resul
         app = app.layer(cors);
     }
     Ok(app)
+}
+
+/// True for loopback, private (RFC 1918, ULA), link-local and CGNAT
+/// addresses: the web UI container, this machine, your LAN, your tailnet.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (o[1] & 0xC0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_local(IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            v6.is_loopback() || (seg[0] & 0xFE00) == 0xFC00 || (seg[0] & 0xFFC0) == 0xFE80
+        }
+    }
+}
+
+/// The API has no login yet, so it refuses anything that does not come from a
+/// local or private network. With the VPN this matters: a request arriving
+/// through the tunnel (e.g. if the VPN ever forwarded the API port) comes
+/// from a public address and is rejected.
+async fn local_only(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if is_local(peer.ip()) {
+        next.run(req).await
+    } else {
+        tracing::warn!(%peer, "refused API request from a public address");
+        (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response()
+    }
 }
 
 // -- errors ----------------------------------------------------------------
@@ -233,14 +288,109 @@ async fn rescan_shared(State(e): State<Engine>) -> StatusCode {
     StatusCode::ACCEPTED
 }
 
-// -- websocket -------------------------------------------------------------
-
-async fn ws(State(e): State<Engine>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| ws_session(e, socket))
+async fn settings(State(e): State<Engine>) -> Json<SettingsView> {
+    Json(e.settings())
 }
 
-async fn ws_session(engine: Engine, mut socket: WebSocket) {
+async fn update_settings(
+    State(e): State<Engine>,
+    Extension(audit): Extension<Audit>,
+    Json(update): Json<SettingsUpdate>,
+) -> ApiResult<Json<SettingsView>> {
+    let view = e.update_settings(update)?;
+    audit.configure(view.values.audit_log, view.values.audit_verbose);
+    Ok(Json(view))
+}
+
+// -- audit log -------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    after: u64,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogPage {
+    enabled: bool,
+    verbose: bool,
+    entries: Vec<LogEntry>,
+}
+
+/// Recent log lines. Empty while auditing is off: nothing is shown that the
+/// user did not ask to keep.
+async fn logs(Extension(audit): Extension<Audit>, Query(q): Query<LogQuery>) -> Json<LogPage> {
+    let enabled = audit.enabled();
+    let entries = if enabled {
+        audit.entries_after(q.after, q.limit.unwrap_or(1000).min(3000))
+    } else {
+        Vec::new()
+    };
+    Json(LogPage {
+        enabled,
+        verbose: audit.verbose(),
+        entries,
+    })
+}
+
+async fn download_logs(Extension(audit): Extension<Audit>) -> Response {
+    if !audit.enabled() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "audit log is disabled"})),
+        )
+            .into_response();
+    }
+    match audit.read_files() {
+        Ok(body) => (
+            [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "text/plain; charset=utf-8".to_owned(),
+                ),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"rustmule-{AUDIT_FILE}\""),
+                ),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read audit log");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "cannot read audit log"})),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn security(State(e): State<Engine>) -> Json<SecurityStatus> {
+    Json(e.security_status())
+}
+
+async fn unban(State(e): State<Engine>, Path(ip): Path<String>) -> ApiResult<StatusCode> {
+    e.unban(&ip)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// -- websocket -------------------------------------------------------------
+
+async fn ws(
+    State(e): State<Engine>,
+    Extension(audit): Extension<Audit>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    upgrade.on_upgrade(move |socket| ws_session(e, audit, socket))
+}
+
+async fn ws_session(engine: Engine, audit: Audit, mut socket: WebSocket) {
     let mut events = engine.subscribe();
+    let mut log_lines = audit.subscribe();
 
     // Send the current status first so the UI has something to render.
     if let Ok(hello) = serde_json::to_string(&Event::Status(engine.status()))
@@ -268,10 +418,53 @@ async fn ws_session(engine: Engine, mut socket: WebSocket) {
                     return;
                 }
             }
+            line = log_lines.recv() => {
+                let text = match line {
+                    Ok(entry) => match serde_json::to_string(&json!({"type": "logLine", "data": entry})) {
+                        Ok(t) => t,
+                        Err(_) => continue,
+                    },
+                    // Missed lines: the UI refetches /api/logs.
+                    Err(RecvError::Lagged(_)) => r#"{"type":"logResync"}"#.to_owned(),
+                    Err(RecvError::Closed) => return,
+                };
+                if socket.send(Message::Text(text.into())).await.is_err() {
+                    return;
+                }
+            }
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(_)) => {}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_local_networks_are_allowed() {
+        for ok in [
+            "127.0.0.1",
+            "10.0.0.2",
+            "172.18.0.3",
+            "192.168.1.5",
+            "100.101.102.103",
+            "::1",
+            "fd00::1",
+            "::ffff:172.18.0.3",
+        ] {
+            assert!(is_local(ok.parse().unwrap()), "{ok}");
+        }
+        for bad in [
+            "8.8.8.8",
+            "45.82.80.155",
+            "2001:4860::8888",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_local(bad.parse().unwrap()), "{bad}");
         }
     }
 }

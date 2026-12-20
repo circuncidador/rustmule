@@ -2,7 +2,11 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
-import { api, wsUrl, type EngineEvent, type Status } from '@/lib/api'
+import { api, wsUrl, type EngineEvent, type LogEntry, type Status } from '@/lib/api'
+
+/** Window events carrying audit log lines from the WebSocket to the log page. */
+export const LOG_EVENT = 'rustmule:log'
+export const LOG_RESYNC_EVENT = 'rustmule:log-resync'
 
 interface LiveState {
   status: Status | null
@@ -53,9 +57,21 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         case 'sharedChanged':
           void queryClient.invalidateQueries({ queryKey: ['shared'] })
           break
+        case 'securityChanged':
+          void queryClient.invalidateQueries({ queryKey: ['security'] })
+          break
+        case 'settingsChanged':
+          void queryClient.invalidateQueries({ queryKey: ['settings'] })
+          break
         case 'log':
           if (event.level === 'error') toast.error(event.message)
           else if (event.level === 'warn') toast.warning(event.message)
+          break
+        case 'logLine':
+          window.dispatchEvent(new CustomEvent<LogEntry>(LOG_EVENT, { detail: event.data }))
+          break
+        case 'logResync':
+          window.dispatchEvent(new CustomEvent(LOG_RESYNC_EVENT))
           break
         case 'resync':
           void queryClient.invalidateQueries()

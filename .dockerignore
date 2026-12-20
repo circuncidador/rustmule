@@ -4,3 +4,4 @@ data
 frontend
 scripts
 **/*.md
+docs

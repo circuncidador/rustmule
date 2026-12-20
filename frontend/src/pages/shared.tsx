@@ -42,7 +42,7 @@ export function SharedPage() {
     <div className="space-y-6 p-4 md:p-6">
       <PageHeader
         title="Compartidos"
-        description={`${shared.data?.length ?? 0} archivos · ${formatBytes(total)}. Se comparte /data/incoming y las carpetas de RUSTMULE_SHARED_DIRS.`}
+        description={`${shared.data?.length ?? 0} archivos · ${formatBytes(total)} en incoming y RUSTMULE_SHARED_DIRS. No se anuncian al servidor ni se sirven hasta que lleguen las subidas.`}
         actions={
           <>
             <Input

@@ -1,5 +1,12 @@
 server {
-    listen 80;
+    listen 8080;
+    server_tokens off;
+
+    # The UI only talks to its own origin.
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" always;
     server_name _;
     root /usr/share/nginx/html;
 
@@ -22,14 +29,14 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
+    # No add_header inside locations: it would drop the security headers above.
     location /assets/ {
         expires 1y;
-        add_header Cache-Control "public, immutable";
         try_files $uri =404;
     }
 
     location / {
-        add_header Cache-Control "no-cache";
+        expires -1;
         try_files $uri /index.html;
     }
 }

@@ -7,15 +7,33 @@ use bytes::{Buf, BufMut, BytesMut};
 use crate::codec::RawPacket;
 use crate::error::{Error, Result};
 use crate::opcodes::{
-    EDONKEY_VERSION, EMULE_VERSION, client_server as cs, ct, ft, server_client as sc, srv_cap,
+    EDONKEY_VERSION, EMULE_VERSION, client_server as cs, ct, ft, server_client as sc, server_udp,
+    srv_cap,
 };
+use crate::peer::crypt_flags;
 use crate::tag::{self, Tag, TagValue};
 use crate::types::{ClientId, FileHash, UserHash};
 use crate::wire::{ReadExt, WriteExt};
 
-/// Capabilities we announce at login.
+/// Capabilities we always announce at login.
 pub const CLIENT_CAPABILITIES: u32 =
     srv_cap::ZLIB | srv_cap::NEW_TAGS | srv_cap::UNICODE | srv_cap::LARGE_FILES;
+
+/// Login capability bits for a set of [`crypt_flags`].
+#[must_use]
+pub fn login_capabilities(crypt: u8) -> u32 {
+    let mut caps = CLIENT_CAPABILITIES;
+    if crypt & crypt_flags::SUPPORTED != 0 {
+        caps |= srv_cap::SUPPORT_CRYPT;
+    }
+    if crypt & crypt_flags::REQUESTED != 0 {
+        caps |= srv_cap::REQUEST_CRYPT;
+    }
+    if crypt & crypt_flags::REQUIRED != 0 {
+        caps |= srv_cap::REQUIRE_CRYPT;
+    }
+    caps
+}
 
 /// File categories understood by eD2k servers' search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +111,8 @@ pub enum ClientToServer {
         port: u16,
         /// Nickname shown to others.
         nickname: String,
+        /// Crypt-layer bits ([`crypt_flags`]).
+        crypt: u8,
     },
     /// Ask for the server's list of servers.
     GetServerList,
@@ -116,6 +136,8 @@ pub enum ClientToServer {
         /// File size.
         size: u64,
     },
+    /// Ask a LowID client (by its ID) to connect to us.
+    CallbackRequest(ClientId),
 }
 
 /// A single search result.
@@ -154,6 +176,10 @@ pub struct Source {
     pub client_id: ClientId,
     /// TCP port.
     pub port: u16,
+    /// Crypt-layer bits ([`crypt_flags`]); 0 when the server did not say.
+    pub crypt: u8,
+    /// The source's user hash, needed to open an obfuscated connection.
+    pub user_hash: Option<UserHash>,
 }
 
 /// Messages a server sends to a client.
@@ -168,6 +194,8 @@ pub enum ServerToClient {
         client_id: ClientId,
         /// Server TCP capability flags, when sent.
         tcp_flags: Option<u32>,
+        /// Port for obfuscated connections, when sent.
+        obfuscation_port: Option<u16>,
     },
     /// User and file counts.
     ServerStatus {
@@ -230,6 +258,7 @@ impl ClientToServer {
                 user_hash,
                 port,
                 nickname,
+                crypt,
             } => {
                 b.put_slice(&user_hash.0);
                 b.put_u32_le(0); // client id: assigned by the server
@@ -238,7 +267,7 @@ impl ClientToServer {
                     &[
                         Tag::id(ct::NAME, TagValue::Str(nickname.clone())),
                         Tag::id(ct::VERSION, TagValue::U32(EDONKEY_VERSION)),
-                        Tag::id(ct::SERVER_FLAGS, TagValue::U32(CLIENT_CAPABILITIES)),
+                        Tag::id(ct::SERVER_FLAGS, TagValue::U32(login_capabilities(*crypt))),
                         Tag::id(ct::EMULE_VERSION, TagValue::U32(EMULE_VERSION)),
                     ],
                     &mut b,
@@ -277,6 +306,10 @@ impl ClientToServer {
                     }
                 }
                 cs::GET_SOURCES
+            }
+            Self::CallbackRequest(id) => {
+                b.put_u32_le(id.0);
+                cs::CALLBACK_REQUEST
             }
         };
         RawPacket::edonkey(opcode, b.freeze())
@@ -386,9 +419,17 @@ impl ServerToClient {
             sc::ID_CHANGE => {
                 let client_id = ClientId(p.read_u32("client id")?);
                 let tcp_flags = (p.remaining() >= 4).then(|| p.get_u32_le());
+                // Optional: aux port, reported IP, obfuscation port (all u32).
+                let obfuscation_port = (p.remaining() >= 12).then(|| {
+                    p.advance(8);
+                    p.get_u32_le()
+                });
                 Self::IdChange {
                     client_id,
                     tcp_flags,
+                    obfuscation_port: obfuscation_port
+                        .and_then(|v| u16::try_from(v).ok())
+                        .filter(|v| *v != 0),
                 }
             }
             sc::SERVER_STATUS => Self::ServerStatus {
@@ -442,13 +483,23 @@ impl ServerToClient {
                 for _ in 0..n {
                     let client_id = ClientId(p.read_u32("source id")?);
                     let port = p.read_u16("source port")?;
-                    if obfuscated {
+                    let (crypt, user_hash) = if obfuscated {
                         let opts = p.read_u8("crypt options")?;
-                        if opts & 0x80 != 0 {
-                            p.read_array16("source user hash")?;
-                        }
-                    }
-                    sources.push(Source { client_id, port });
+                        let hash = if opts & crypt_flags::HAS_HASH != 0 {
+                            Some(UserHash(p.read_array16("source user hash")?))
+                        } else {
+                            None
+                        };
+                        (opts & 0x07, hash)
+                    } else {
+                        (0, None)
+                    };
+                    sources.push(Source {
+                        client_id,
+                        port,
+                        crypt,
+                        user_hash,
+                    });
                 }
                 Self::FoundSources { hash, sources }
             }
@@ -523,6 +574,65 @@ fn decode_result(p: &mut &[u8]) -> Result<SearchResult> {
     Ok(r)
 }
 
+// ---------------------------------------------------------------------------
+// Server UDP status ping
+// ---------------------------------------------------------------------------
+
+/// What a server's UDP status reply tells us.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerUdpStatus {
+    /// Users online.
+    pub users: u32,
+    /// Files indexed.
+    pub files: u32,
+    /// UDP capability flags.
+    pub udp_flags: u32,
+    /// Port for obfuscated TCP connections (0 = none).
+    pub tcp_obfuscation_port: u16,
+}
+
+/// Builds a UDP status request datagram (`0xE3 0x96 challenge`).
+#[must_use]
+pub fn udp_status_request(challenge: u32) -> Vec<u8> {
+    let mut b = Vec::with_capacity(6);
+    b.push(crate::opcodes::Protocol::Edonkey.byte());
+    b.push(server_udp::GLOB_SERV_STAT_REQ);
+    b.extend_from_slice(&challenge.to_le_bytes());
+    b
+}
+
+/// Parses a UDP status reply, checking the challenge.
+///
+/// # Errors
+///
+/// Returns an error for anything but a well-formed reply to `challenge`.
+pub fn parse_udp_status(datagram: &[u8], challenge: u32) -> Result<ServerUdpStatus> {
+    let mut p = datagram;
+    if p.read_u8("protocol")? != crate::opcodes::Protocol::Edonkey.byte()
+        || p.read_u8("opcode")? != server_udp::GLOB_SERV_STAT_RES
+    {
+        return Err(Error::invalid("udp status", "not a status reply"));
+    }
+    if p.read_u32("challenge")? != challenge {
+        return Err(Error::invalid("udp status", "challenge mismatch"));
+    }
+    let mut s = ServerUdpStatus {
+        users: p.read_u32("users")?,
+        files: p.read_u32("files")?,
+        ..ServerUdpStatus::default()
+    };
+    // maxusers(4) softfiles(4) hardfiles(4) udpflags(4) lowid(4) udpobfu(2) tcpobfu(2) key(4)
+    if p.remaining() >= 16 {
+        p.advance(12);
+        s.udp_flags = p.get_u32_le();
+        if p.remaining() >= 8 {
+            p.advance(4 + 2);
+            s.tcp_obfuscation_port = p.get_u16_le();
+        }
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +648,7 @@ mod tests {
             user_hash: UserHash([7; 16]),
             port: 4662,
             nickname: "rustmule".into(),
+            crypt: crypt_flags::SUPPORTED | crypt_flags::REQUESTED | crypt_flags::REQUIRED,
         }
         .to_packet();
         assert_eq!(pkt.protocol, Protocol::Edonkey);
@@ -549,6 +660,12 @@ mod tests {
         let tags = tag::decode_list(&mut p).unwrap();
         assert_eq!(tags[0].as_str(), Some("rustmule"));
         assert_eq!(tags.len(), 4);
+        let flags = tags
+            .iter()
+            .find(|t| t.is(ct::SERVER_FLAGS))
+            .and_then(Tag::as_u64)
+            .unwrap();
+        assert_eq!(flags & 0x0E00, 0x0E00, "support+request+require crypt");
     }
 
     #[test]
@@ -600,7 +717,8 @@ mod tests {
             msg,
             ServerToClient::IdChange {
                 client_id: ClientId(0x0403_0201),
-                tcp_flags: None
+                tcp_flags: None,
+                obfuscation_port: None,
             }
         );
         let msg =
@@ -658,6 +776,66 @@ mod tests {
         };
         assert_eq!(sources.len(), 2);
         assert!(sources[1].client_id.is_low_id());
+    }
+
+    #[test]
+    fn decodes_obfuscated_sources_with_hash() {
+        let mut b = BytesMut::new();
+        b.put_slice(&[3; 16]);
+        b.put_u8(2);
+        b.put_u32_le(0x0403_0201);
+        b.put_u16_le(4662);
+        b.put_u8(0x80 | 0x07);
+        b.put_slice(&[0xAB; 16]);
+        b.put_u32_le(0x0807_0605);
+        b.put_u16_le(4663);
+        b.put_u8(0x00);
+        let msg = ServerToClient::from_packet(&packet(sc::FOUND_SOURCES_OBFU, b.to_vec())).unwrap();
+        let ServerToClient::FoundSources { sources, .. } = msg else {
+            panic!("wrong variant");
+        };
+        assert_eq!(sources[0].crypt, 0x07);
+        assert_eq!(sources[0].user_hash, Some(UserHash([0xAB; 16])));
+        assert_eq!(sources[1].user_hash, None);
+    }
+
+    #[test]
+    fn id_change_with_obfuscation_port() {
+        let mut b = BytesMut::new();
+        for v in [0x0403_0201u32, 0x0400, 4661, 0x0403_0201, 4662] {
+            b.put_u32_le(v);
+        }
+        let msg = ServerToClient::from_packet(&packet(sc::ID_CHANGE, b.to_vec())).unwrap();
+        let ServerToClient::IdChange {
+            obfuscation_port,
+            tcp_flags,
+            ..
+        } = msg
+        else {
+            panic!("wrong variant");
+        };
+        assert_eq!(obfuscation_port, Some(4662));
+        assert_eq!(tcp_flags, Some(0x0400));
+    }
+
+    #[test]
+    fn udp_status_round_trip() {
+        let req = udp_status_request(0x55AA_1234);
+        assert_eq!(&req[..2], &[0xE3, 0x96]);
+        let mut r = vec![0xE3, 0x97];
+        r.extend_from_slice(&0x55AA_1234u32.to_le_bytes());
+        for v in [100u32, 200, 300, 0, 0, 0x0400, 0] {
+            r.extend_from_slice(&v.to_le_bytes());
+        }
+        r.extend_from_slice(&5000u16.to_le_bytes());
+        r.extend_from_slice(&5001u16.to_le_bytes());
+        r.extend_from_slice(&0u32.to_le_bytes());
+        let s = parse_udp_status(&r, 0x55AA_1234).unwrap();
+        assert_eq!(
+            (s.users, s.files, s.udp_flags, s.tcp_obfuscation_port),
+            (100, 200, 0x0400, 5001)
+        );
+        assert!(parse_udp_status(&r, 1).is_err());
     }
 
     #[test]

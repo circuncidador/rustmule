@@ -1,21 +1,25 @@
 //! One TCP session with an eD2k server.
 
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
 use ed2k_proto::codec::{Ed2kCodec, RawPacket};
-use ed2k_proto::server::{ClientToServer, ServerToClient};
+use ed2k_proto::opcodes::srv_flag;
+use ed2k_proto::server::{ClientToServer, ServerToClient, parse_udp_status, udp_status_request};
 use futures::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 use tokio_util::codec::Framed;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::ObfuscationMode;
+use crate::crypt_stream::{self, CryptStream};
 use crate::engine::Engine;
 use crate::model::ServerInfo;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+const UDP_PING_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, thiserror::Error)]
 enum SessionError {
@@ -25,15 +29,23 @@ enum SessionError {
     ConnectTimeout,
     #[error("login timed out")]
     LoginTimeout,
-    #[error("server closed the connection")]
-    Closed,
+    #[error("server closed the connection {stage} ({received} packets received{})", last_message.as_ref().map(|m| format!("; last message: \"{m}\"")).unwrap_or_default())]
+    Closed {
+        stage: &'static str,
+        received: usize,
+        last_message: Option<String>,
+    },
     #[error("network error: {0}")]
     Io(#[from] std::io::Error),
     #[error("protocol error: {0}")]
     Proto(#[from] ed2k_proto::Error),
+    #[error("{0}")]
+    Blocked(String),
+    #[error("server does not accept obfuscated connections ({0})")]
+    NoObfuscation(String),
 }
 
-type Conn = Framed<TcpStream, Ed2kCodec>;
+type Conn = Framed<CryptStream<TcpStream>, Ed2kCodec>;
 
 /// Runs a session until it ends or `cancel` fires, then reports back.
 pub(crate) async fn run(
@@ -69,24 +81,30 @@ async fn session(
     generation: u64,
     cmds: &mut mpsc::Receiver<ClientToServer>,
 ) -> Result<(), SessionError> {
+    engine.ensure_tunnel().map_err(SessionError::Blocked)?;
     let addr = resolve(&server.host, server.port).await?;
-    let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| SessionError::ConnectTimeout)??;
-    stream.set_nodelay(true)?;
+    engine
+        .guard()
+        .check(*addr.ip())
+        .map_err(|r| SessionError::Blocked(format!("server address refused: {r}")))?;
+
+    let stream = open_stream(engine, server, addr).await?;
     engine.on_tcp_connected(generation, addr);
 
     let mut conn: Conn = Framed::new(stream, Ed2kCodec::default());
     let login = ClientToServer::Login {
         user_hash: engine.user_hash(),
-        port: engine.config().tcp_port,
-        nickname: engine.config().nickname.clone(),
+        port: engine.tcp_port(),
+        nickname: engine.config().nickname,
+        crypt: engine.config().obfuscation.crypt_flags(),
     };
     conn.send(login.to_packet()).await?;
 
     let login_deadline = tokio::time::sleep(LOGIN_TIMEOUT);
     tokio::pin!(login_deadline);
     let mut logged_in = false;
+    let mut received = 0usize;
+    let mut last_message: Option<String> = None;
 
     loop {
         tokio::select! {
@@ -99,12 +117,114 @@ async fn session(
                 let pkt = match frame {
                     Some(Ok(pkt)) => pkt,
                     Some(Err(e)) => return Err(e.into()),
-                    None => return Err(SessionError::Closed),
+                    None => {
+                        return Err(SessionError::Closed {
+                            stage: if logged_in { "after login" } else { "before accepting the login" },
+                            received,
+                            last_message,
+                        });
+                    }
                 };
+                received += 1;
+                if pkt.opcode == ed2k_proto::opcodes::server_client::SERVER_MESSAGE
+                    && let Ok(ServerToClient::ServerMessage(text)) = ServerToClient::from_packet(&pkt)
+                {
+                    last_message = Some(text.trim().chars().take(200).collect());
+                }
                 handle_packet(engine, generation, &pkt, &mut conn, &mut logged_in).await?;
             }
         }
     }
+}
+
+async fn tcp_connect(addr: SocketAddrV4) -> Result<TcpStream, SessionError> {
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| SessionError::ConnectTimeout)??;
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
+/// Opens the TCP stream to a server, obfuscated according to the policy.
+async fn open_stream(
+    engine: &Engine,
+    server: &ServerInfo,
+    addr: SocketAddrV4,
+) -> Result<CryptStream<TcpStream>, SessionError> {
+    let mode = engine.config().obfuscation;
+    let mut obfu_port = server.obfuscation_port;
+    if obfu_port.is_none() {
+        obfu_port = udp_obfuscation_port(*addr.ip(), server.port).await;
+        tracing::info!(server = %server.id, ?obfu_port, "UDP probe for the obfuscated port");
+        if let Some(p) = obfu_port {
+            engine.set_server_obfuscation_port(&server.id, p);
+        }
+    }
+
+    // Obfuscated attempts: the advertised port first, then the main port
+    // (some servers accept both).
+    let mut ports = Vec::new();
+    if let Some(p) = obfu_port {
+        ports.push(p);
+    }
+    if !ports.contains(&server.port) {
+        ports.push(server.port);
+    }
+    let mut last_error = String::from("no port to try");
+    for port in ports {
+        let target = SocketAddrV4::new(*addr.ip(), port);
+        match tcp_connect(target).await {
+            Ok(tcp) => match crypt_stream::connect_server(tcp).await {
+                Ok(s) => {
+                    tracing::info!(server = %server.id, port, "obfuscated connection established");
+                    return Ok(s);
+                }
+                Err(e) => {
+                    engine
+                        .guard()
+                        .stats
+                        .handshake_failures
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    last_error = format!("port {port}: {e}");
+                }
+            },
+            Err(e) => last_error = format!("port {port}: {e}"),
+        }
+    }
+
+    match mode {
+        ObfuscationMode::Required => Err(SessionError::NoObfuscation(last_error)),
+        ObfuscationMode::Preferred => {
+            tracing::info!(server = %server.id, "falling back to an unobfuscated server connection");
+            Ok(CryptStream::plain(tcp_connect(addr).await?, Vec::new()))
+        }
+    }
+}
+
+/// Asks a server over UDP which port it uses for obfuscated TCP.
+async fn udp_obfuscation_port(ip: Ipv4Addr, tcp_port: u16) -> Option<u16> {
+    let udp_port = tcp_port.checked_add(4)?;
+    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+    let challenge = 0x55AA_0000 | u32::from(rand::random::<u16>());
+    let request = udp_status_request(challenge);
+    for _ in 0..2 {
+        sock.send_to(&request, (ip, udp_port)).await.ok()?;
+        let mut buf = [0u8; 512];
+        let Ok(Ok((n, from))) =
+            tokio::time::timeout(UDP_PING_TIMEOUT, sock.recv_from(&mut buf)).await
+        else {
+            continue;
+        };
+        if from.ip() != std::net::IpAddr::V4(ip) {
+            continue;
+        }
+        if let Ok(status) = parse_udp_status(&buf[..n], challenge) {
+            let supports = status.udp_flags & srv_flag::UDP_TCP_OBFUSCATION != 0;
+            return (supports && status.tcp_obfuscation_port != 0)
+                .then_some(status.tcp_obfuscation_port);
+        }
+    }
+    None
 }
 
 async fn handle_packet(
@@ -124,12 +244,17 @@ async fn handle_packet(
     };
 
     match msg {
-        ServerToClient::IdChange { client_id, .. } => {
+        ServerToClient::IdChange {
+            client_id,
+            obfuscation_port,
+            ..
+        } => {
             if !engine.is_current_connection(generation) {
                 return Ok(());
             }
             *logged_in = true;
-            engine.on_logged_in(generation, client_id);
+            let obfuscated = conn.get_ref().is_obfuscated();
+            engine.on_logged_in(generation, client_id, obfuscated, obfuscation_port);
             for m in engine.after_login_messages(client_id) {
                 conn.send(m.to_packet()).await?;
             }

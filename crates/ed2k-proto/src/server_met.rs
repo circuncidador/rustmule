@@ -20,6 +20,8 @@ pub struct ServerMetEntry {
     pub users: Option<u32>,
     /// Files at the time the file was written.
     pub files: Option<u32>,
+    /// Port for obfuscated TCP connections, if known.
+    pub obfuscation_port: Option<u16>,
 }
 
 const HEADER_OLD: u8 = 0x0E;
@@ -63,6 +65,12 @@ pub fn parse(data: &[u8]) -> Result<Vec<ServerMetEntry>> {
             description: text(st::DESCRIPTION),
             users: num("users"),
             files: num("files"),
+            obfuscation_port: tags
+                .iter()
+                .find(|t| t.is(st::TCP_PORT_OBFUSCATION))
+                .and_then(tag::Tag::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+                .filter(|v| *v != 0),
         });
     }
     Ok(out)
@@ -89,6 +97,7 @@ mod tests {
                     name: TagName::Str("users".into()),
                     value: TagValue::U32(100_000),
                 },
+                Tag::id(st::TCP_PORT_OBFUSCATION, TagValue::U16(5688)),
             ],
             &mut b,
         );
@@ -96,6 +105,7 @@ mod tests {
         assert_eq!(list[0].addr, "45.82.80.155:5687".parse().unwrap());
         assert_eq!(list[0].name.as_deref(), Some("eMule Security"));
         assert_eq!(list[0].users, Some(100_000));
+        assert_eq!(list[0].obfuscation_port, Some(5688));
     }
 
     #[test]

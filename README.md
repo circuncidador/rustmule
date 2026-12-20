@@ -1,85 +1,220 @@
-# rustmule
+<p align="center">
+  <img src="docs/logo.png" alt="rustmule" width="200">
+</p>
+
+<h1 align="center">rustmule</h1>
 
 Cliente eD2k (la red de eMule) escrito en Rust, pensado para correr en Docker
 y manejarse desde una interfaz web hecha con React + shadcn/ui.
 
 ```
-┌──────────────────┐   REST + WebSocket   ┌──────────────────────┐   TCP 4661…   ┌───────────────┐
-│ frontend (nginx) │ ───── /api ────────▶ │ backend (rustmuled)  │ ────────────▶ │ servidor eD2k │
-│ Vite + shadcn    │                      │ axum · tokio         │ ◀──────────── │               │
-└──────────────────┘                      │                      │   TCP 4662    └───────────────┘
-      :3000                               │ ed2k-proto  (sans-IO)│ ◀──── otros clientes eD2k
-                                          └──────────────────────┘
+ navegador ──127.0.0.1:3000──▶ frontend (nginx sin privilegios)
+                                   │ /api
+                                   ▼
+                     ┌───────────── gluetun ──────────────┐
+                     │ VPN ProtonVPN + kill switch        │
+                     │   backend (rustmuled, sin red      │──── túnel cifrado ───▶ Internet
+                     │   propia: comparte la de gluetun)  │     servidores y clientes eD2k
+                     └────────────────────────────────────┘     (siempre ofuscado)
 ```
 
 ## Estado
 
-**Fase 1 (lo que hay):**
+**Funciona:**
 
-- Protocolo eD2k completo para la parte cliente ⇄ servidor: paquetes (incluidos
-  los comprimidos con zlib), tags antiguos y compactos, login, búsquedas con
-  filtros (tipo, tamaño, extensión), páginas de resultados, oferta de
-  ficheros compartidos, petición de fuentes, lista de servidores.
-- Hash eD2k (MD4 por partes de 9 500 KiB, idéntico al de eMule), enlaces
-  `ed2k://|file|…|/` y `ed2k://|server|…|/`, importación de `server.met`.
-- Escucha en el puerto TCP de pares y responde al *Hello*: con eso el servidor
-  te da **HighID** si el puerto está abierto.
-- Motor con lista de servidores persistente, reconexión opcional, búsquedas en
-  pestañas, cola de descargas (añadir, pausar, reanudar, cancelar) con fuentes
-  que se vuelven a pedir cada 20 min, y compartidos con caché de hashes.
-- API REST + WebSocket con eventos en tiempo real.
-- Interfaz web: Servidores, Buscar, Transferencias, Compartidos; modo oscuro.
+- Conexión a servidores eD2k **siempre ofuscada** (Diffie-Hellman + RC4, como
+  eMule). El puerto ofuscado se averigua por UDP o se lee del `server.met`.
+- Búsquedas con filtros, cola de descargas, importación de `server.met`.
+- **Descargas** desde otros clientes con conexiones **ofuscadas obligatorias**.
+  Cada parte de 9,28 MB se verifica con MD4 contra el *hashset* del fichero
+  (que a su vez se comprueba contra el hash del enlace). Retoma tras un
+  reinicio.
+- Probado contra **aMule 2.3.3 real** con obfuscación obligatoria en ambos
+  lados: descarga completa y verificada byte a byte.
+- Panel de seguridad, VPN con *kill switch* (gluetun + ProtonVPN) y Tailscale
+  preparado.
 
 **Todavía no:**
 
-- Transferencia de datos entre clientes (subidas y descargas de partes,
-  ficheros `.part`, cola de subida, créditos). Es la fase 2; la cola y las
-  fuentes ya están preparadas para ella.
-- Kad, UDP de servidores, ofuscación de protocolo.
-- Autenticación de la interfaz web. **Por eso el compose publica la web y la
-  API solo en `127.0.0.1`.**
+- Subidas (siguiente entrega). Hasta entonces rustmule no anuncia ni sirve
+  ningún fichero: solo descarga.
+- Kad, ficheros comprimidos en tránsito, créditos.
+- Login en la interfaz web: la web y la API solo escuchan en `127.0.0.1`.
 
-## Arranque rápido con Docker
+## Seguridad
 
-Requisitos: Docker Desktop (Windows/macOS) o Docker Engine + Compose (Linux).
+### Lo que protege rustmule y lo que no
+
+En eD2k, **el servidor ve tus búsquedas y qué ficheros pides**, y **cualquiera
+que pida fuentes de un fichero ve la IP de quien lo tiene**. Ningún cliente
+puede evitarlo: es como funciona la red. Por eso hay dos capas:
+
+| Capa | Frente a quién protege |
+|---|---|
+| **VPN** (gluetun + ProtonVPN, con *kill switch*) | Servidores y otros clientes ven la IP de la VPN, nunca la tuya. Si el túnel cae, rustmule se queda sin red. |
+| **Ofuscación obligatoria** | Tu proveedor (o quien mire la línea) ve bytes aleatorios, no eD2k. |
+
+Además rustmule reduce lo que se puede saber de ti:
+
+- **User hash nuevo en cada arranque**: nadie puede enlazar tus sesiones aunque
+  la IP de la VPN cambie (`RUSTMULE_ROTATE_USERHASH`).
+- **No anuncia ni sirve ficheros** mientras no haya subidas, y nunca sirve
+  descargas a medias. Rechaza las peticiones de ver tu lista de compartidos.
+- **No revela qué partes tienes**: no usa las peticiones extendidas de eMule.
+
+### Confinamiento en disco
+
+- Todo acceso a disco pasa por manejadores de directorio *capability-based*
+  (`cap-std`) abiertos una vez sobre `temp` e `incoming`. El sistema operativo
+  rechaza `..`, rutas absolutas y enlaces simbólicos que salgan de ellos.
+- Los ficheros a medias se llaman `<HASH>.part`. El nombre que viene de la red
+  no se usa nunca como ruta.
+- El nombre final se sanea: sin separadores, sin `..`, sin caracteres de
+  control ni trucos Unicode de dirección, sin nombres reservados de Windows,
+  máximo 200 bytes. Si choca, se añade `(1)`, `(2)`…
+- Los ficheros se crean con permisos `0600` y nunca ejecutables.
+- El contenedor del backend corre como uid 1000, con el sistema de ficheros en
+  solo lectura, sin capacidades y con `no-new-privileges`. Solo puede escribir
+  en `/data` y en un `/tmp` de 16 MB.
+
+### Control de conexiones
+
+- **Solo direcciones públicas**: se rechazan loopback, redes privadas,
+  link-local, CGNAT (incluido el rango de Tailscale), multicast y reservadas.
+  Un servidor malicioso no puede hacer que rustmule conecte a tu red local ni a
+  otros contenedores.
+- Sin puertos por debajo de 1024 para clientes.
+- Compatible con `ipfilter.dat` de eMule (ponlo en `data/config/`).
+- Como mucho 3 conexiones entrantes por IP, 64 *handshakes* simultáneos y 40
+  conexiones salientes. Hay tiempos límite en cada fase.
+- Un cliente solo puede escribir en los bloques que le pedimos a *esa* sesión,
+  sin solapes. Las partes verificadas quedan congeladas.
+- Una parte que no pasa el MD4 se borra y se vuelve a pedir. Si la mandó un
+  único cliente, queda **baneado 24 h**. Si la mandaron varios, cada uno recibe
+  un aviso, y con 3 avisos en una hora el baneo es de 6 h. Lo mismo para quien
+  rompa el protocolo.
+- Paquetes de 256 KiB como máximo y lectura de red con comprobación de límites
+  en todos los campos.
+
+## Arranque rápido con Docker (con VPN)
+
+Necesitas una cuenta de pago de ProtonVPN, que es lo que permite *port
+forwarding* y por tanto HighID.
+
+1. En ProtonVPN → *Downloads* → *WireGuard configuration*, crea una
+   configuración para un servidor P2P con **NAT-PMP (Port Forwarding)**
+   activado y copia el valor de `PrivateKey`.
+2. Copia la plantilla `.env` y pon la clave:
+   ```bash
+   cp .env.example .env
+   # edita .env: PROTONVPN_WIREGUARD_PRIVATE_KEY=...
+   ```
+3. Arranca:
+   ```bash
+   docker compose up -d --build
+   ```
+4. Abre <http://localhost:3000>, importa un `server.met` actualizado en
+   **Servidores** y pulsa **Conectar**. El escudo verde de la cabecera indica
+   que el túnel está activo y la ofuscación es obligatoria.
+
+No hace falta abrir puertos en el router: entra todo por el puerto que asigna
+ProtonVPN, que rustmule sigue automáticamente aunque cambie.
+
+Sin VPN (tu IP será visible): `docker compose -f docker-compose.novpn.yml up -d --build`.
+En ese caso redirige en el router el puerto **34423/TCP** (y 42336/UDP para
+cuando llegue Kad) hacia tu PC.
+
+### En Windows con WSL2
+
+Con la VPN **no hace falta abrir ningún puerto**, ni en el router ni hacia
+WSL2. Gluetun abre el túnel de dentro hacia fuera y los demás clientes entran
+por el puerto que ProtonVPN redirige *dentro de ese túnel*, así que la red NAT
+de WSL2 no interviene. Los puertos que tengas abiertos en el router hacia tu PC
+solo sirven para `docker-compose.novpn.yml`; con la VPN puedes cerrarlos.
+
+1. Instala Docker: Docker Desktop con la integración WSL activada para tu
+   distro, o Docker Engine dentro de WSL.
+2. Trabaja dentro del sistema de ficheros de WSL, no en `/mnt/c`, que es más
+   lento y donde no se aplican los permisos:
+   ```bash
+   cp -r /mnt/c/Proyectos/rustmule ~/rustmule && cd ~/rustmule
+   ```
+3. Comprueba el entorno (crea `.env` y las carpetas de datos con el dueño
+   correcto):
+   ```bash
+   bash scripts/wsl2-check.sh
+   ```
+4. Pon tu clave de ProtonVPN en `.env` y arranca: `docker compose up -d --build`.
+5. Abre <http://localhost:3000> en el navegador de Windows. WSL2 reenvía
+   `localhost` a Windows.
+
+Las descargas quedan en `\\wsl$\<tu-distro>\home\<usuario>\rustmule\data\downloads\incoming`,
+que se abre desde el Explorador.
+
+**Cómo comprobar que funciona:**
 
 ```bash
-docker compose up -d --build
+docker compose logs gluetun | grep -iE "port forward|public ip"   # puerto e IP de la VPN
+docker compose exec backend cat /gluetun-state/forwarded_port      # el puerto que usa rustmule
 ```
 
-Abre <http://localhost:3000>, ve a **Servidores**, importa un `server.met`
-actualizado (o añade un servidor a mano) y pulsa **Conectar**.
+En la web, el escudo de la cabecera debe estar verde y **Seguridad** debe
+mostrar `tun0 activo` y el puerto asignado. Para probar el *kill switch*:
+`docker compose stop gluetun` y rustmule se queda sin red.
 
-Los datos quedan en `./data`:
+**Si algo falla:**
+
+- La VPN conecta pero no pasa tráfico: pon `WIREGUARD_MTU=1280` en `.env`.
+- gluetun no arranca por `/dev/net/tun`: con Docker Engine en WSL, `sudo modprobe tun`.
+- LowID con la VPN: revisa que la configuración WireGuard de Proton se generó
+  con **NAT-PMP (Port Forwarding)** y que los logs de gluetun muestran un puerto.
+
+### Sin VPN en WSL2
+
+Tu IP real será visible. El router tiene que redirigir **34423/TCP** a tu PC, y
+desde ahí tiene que llegar al contenedor. Cómo se consigue depende de tu Docker
+(`docker info --format '{{.OperatingSystem}}'`):
+
+- **Docker Desktop:** publica el puerto directamente en Windows. Basta con la
+  redirección del router y con permitir Docker en el firewall de Windows cuando
+  lo pregunte.
+- **Docker Engine dentro de WSL**, con una de estas dos opciones:
+  - *Modo de red espejo* (Windows 11 22H2 o posterior): pon `networkingMode=mirrored`
+    en la sección `[wsl2]` de `%USERPROFILE%\.wslconfig`, ejecuta `wsl --shutdown` y
+    abre el puerto en el firewall de Hyper-V (PowerShell como administrador):
+    `New-NetFirewallHyperVRule -Name rustmule-tcp -DisplayName "rustmule TCP" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 34423`
+  - *portproxy* (modo NAT): `netsh interface portproxy add v4tov4 listenport=34423 listenaddress=0.0.0.0 connectport=34423 connectaddress=<IP de wsl hostname -I>`.
+    La IP de WSL cambia al reiniciar, así que habrá que repetirlo.
+
+```bash
+bash scripts/wsl2-check.sh --novpn
+docker compose -f docker-compose.novpn.yml up -d --build
+```
+
+### Acceso desde otros dispositivos con Tailscale (opcional)
+
+Está preparado pero apagado. Para activarlo:
+
+1. Crea una *auth key* en <https://login.tailscale.com/admin/settings/keys> y
+   ponla en `.env` como `TS_AUTHKEY`.
+2. `docker compose --profile tailscale up -d`
+3. La web queda en `https://rustmule.<tu-tailnet>.ts.net`, solo dentro de tu
+   red Tailscale y sin abrir ningún puerto.
+
+### Datos
 
 | Carpeta | Contenido |
 |---|---|
-| `data/config` | identidad (user hash), servidores, cola de descargas, caché de hashes |
-| `data/incoming` | descargas terminadas; **todo lo que pongas aquí se comparte** |
-| `data/temp` | descargas a medias (fase 2) |
+| `data/config` | servidores, cola de descargas, `ipfilter.dat` opcional |
+| `data/downloads/incoming` | descargas terminadas y verificadas |
+| `data/downloads/temp` | descargas a medias (`<HASH>.part` + progreso) |
 
-Para compartir otras carpetas, móntalas en el servicio `backend` y añádelas a
-`RUSTMULE_SHARED_DIRS` (hay un ejemplo comentado en `docker-compose.yml`).
-
-### HighID
-
-Para tener HighID, el puerto **4662/TCP** tiene que llegar desde Internet
-hasta el contenedor:
-
-1. Redirige 4662/TCP en el router hacia la IP de tu PC.
-2. En Windows, permite el puerto en el firewall (Docker Desktop suele pedirlo
-   la primera vez).
-3. El compose ya publica `4662:4662/tcp`. Si cambias el puerto, cambia
-   también `RUSTMULE_TCP_PORT` para que coincida.
-
-Con LowID se puede buscar igual, pero menos gente podrá conectar contigo.
-
-> En Linux, si `./data` lo crea Docker como root, el contenedor (uid 1000)
-> no podrá escribir: `mkdir -p data && sudo chown -R 1000:1000 data`.
+> En Linux, si `./data` lo crea Docker como root, el contenedor (uid 1000) no
+> podrá escribir: `mkdir -p data/config data/downloads && sudo chown -R 1000:1000 data`.
 
 ## Desarrollo
 
-Necesitas Rust estable (≥ 1.85) y Node 22.
+Necesitas Rust estable (≥ 1.88) y Node 22.
 
 ```bash
 # Backend (API en :8080)
@@ -93,11 +228,20 @@ cd frontend && npm install && npm run dev
 En PowerShell, las variables se ponen así:
 `$env:RUSTMULE_DATA_DIR="./data/config"; cargo run -p rustmuled`.
 
-Para probar la interfaz sin tocar la red real hay un servidor eD2k falso:
+Para probar sin tocar la red real hay un servidor eD2k falso, con
+ofuscación como los servidores actuales:
 
 ```bash
 python3 scripts/fake_server.py            # 127.0.0.1:4661
-RUSTMULE_SERVERS=127.0.0.1:4661 cargo run -p rustmuled
+RUSTMULE_SERVERS=127.0.0.1:4661 RUSTMULE_ALLOW_PRIVATE_PEERS=true cargo run -p rustmuled
+```
+
+Para probar descargas reales contra aMule, configúralo con ofuscación
+obligatoria, comparte un fichero y apunta el servidor falso a él:
+
+```bash
+cargo run -p rustmuled -- hash fichero.bin        # imprime su enlace ed2k
+python3 scripts/fake_server.py --source 127.0.0.1:4662:<USERHASH_DE_AMULE> --file "<enlace>"
 ```
 
 Calidad:
@@ -109,7 +253,37 @@ cargo test --workspace          # incluye un test de extremo a extremo con servi
 cd frontend && npx oxlint src && npm run build
 ```
 
-## Configuración del backend
+## Configuración
+
+La página **Configuración** de la web cubre lo habitual: nick, conectar al
+arrancar, puerto, límites de conexiones, ofuscación, identidad, anunciar
+compartidos y carpetas compartidas. Se guarda en `data/config/settings.json`.
+
+Cada variable `RUSTMULE_*` que pongas en `docker-compose.yml` **gana y bloquea**
+ese ajuste en la web (sale con un candado). Así la política de seguridad del
+compose (ofuscación obligatoria, túnel VPN, puerto de la VPN) no se puede
+rebajar desde el navegador. Para gestionar un ajuste desde la web, quita su
+variable del compose.
+
+Las carpetas compartidas extra tienen que estar montadas en el contenedor. No
+se aceptan carpetas del sistema ni ninguna que contenga la configuración o los
+temporales.
+
+### Auditoría y página Registro
+
+Con **Configuración → Auditoría** encendida, rustmule guarda lo que hace
+(conexiones a servidores, mensajes del servidor, errores, baneos) en
+`data/config/audit.log` y lo muestra en vivo en la página **Registro**, con
+filtro por nivel y texto, pausa y descarga. El archivo solo lo lee tu usuario,
+rota a los 5 MB y guarda una copia anterior (`audit.log.1`), así que nunca pasa
+de unos 10 MB. «Detalle de protocolo» añade los pasos internos de cada conexión.
+
+Ojo: el registro contiene IPs y nombres de archivo en claro en tu disco.
+Apágalo cuando no lo necesites. Con la auditoría apagada no se escribe nada y
+la API no sirve líneas.
+
+### Variables de entorno
+
 
 | Variable | Por defecto | Qué hace |
 |---|---|---|
@@ -119,19 +293,31 @@ cd frontend && npx oxlint src && npm run build
 | `RUSTMULE_API_ADDR` | `0.0.0.0:8080` | Dónde escucha la API |
 | `RUSTMULE_CORS_ORIGIN` | — | Origen permitido si sirves el frontal en otro dominio (`*` para cualquiera) |
 | `RUSTMULE_DATA_DIR` | `/data/config` | Estado persistente |
-| `RUSTMULE_INCOMING_DIR` | `/data/incoming` | Descargas completas (compartidas) |
-| `RUSTMULE_TEMP_DIR` | `/data/temp` | Descargas en curso |
+| `RUSTMULE_INCOMING_DIR` | `/data/downloads/incoming` | Descargas completas |
+| `RUSTMULE_TEMP_DIR` | `/data/downloads/temp` | Descargas en curso |
 | `RUSTMULE_SHARED_DIRS` | — | Carpetas extra compartidas, separadas por comas |
 | `RUSTMULE_SERVERS` | — | Servidores iniciales `host:puerto`, separados por comas |
 | `RUSTMULE_AUTO_CONNECT` | `false` | Conectar al arrancar y reconectar si se cae |
-| `RUST_LOG` | `info` | Nivel de log (`debug` muestra el tráfico de pares) |
+| `RUSTMULE_OBFUSCATION` | `required` | `required`: solo conexiones cifradas · `preferred`: cifra cuando se puede |
+| `RUSTMULE_REQUIRE_INTERFACE` | — | Interfaz que debe existir para enviar nada (`tun0` con gluetun) |
+| `RUSTMULE_PORT_FILE` | — | Fichero con el puerto que reenvía la VPN; se sigue en caliente |
+| `RUSTMULE_ROTATE_USERHASH` | `true` | User hash nuevo en cada arranque |
+| `RUSTMULE_ANNOUNCE_SHARED` | `false` | Anunciar compartidos al servidor (sin efecto útil hasta tener subidas) |
+| `RUSTMULE_ALLOW_PRIVATE_PEERS` | `false` | Permitir pares en LAN/loopback (solo para pruebas) |
+| `RUSTMULE_MAX_CONNECTIONS` | `40` | Conexiones salientes simultáneas |
+| `RUSTMULE_MAX_SESSIONS_PER_FILE` | `6` | Fuentes simultáneas por descarga |
+| `RUSTMULE_AUDIT_LOG` | `false` | Registro de auditoría (`audit.log` y página Registro) |
+| `RUSTMULE_AUDIT_VERBOSE` | `false` | Añadir el detalle de protocolo al registro |
+| `RUST_LOG` | `info` | Nivel de log de la consola de Docker (no afecta al registro de auditoría) |
 
 El frontal acepta `RUSTMULE_BACKEND` (URL del backend para nginx) y, en
 desarrollo, `VITE_API_URL` si la API no está en el mismo origen.
 
 ## API
 
-Todo cuelga de `/api`. Los errores devuelven `{"error": "…"}`.
+Todo cuelga de `/api`. Los errores devuelven `{"error": "…"}`. Mientras no
+haya login, la API rechaza (403) cualquier petición que no venga de loopback,
+de una red privada o de Tailscale.
 
 | Método | Ruta | |
 |---|---|---|
@@ -148,14 +334,21 @@ Todo cuelga de `/api`. Los errores devuelven `{"error": "…"}`.
 | DELETE | `/downloads/{hash}` | Cancelar |
 | POST | `/downloads/{hash}/pause` · `/resume` | Pausar · reanudar |
 | GET | `/shared` · POST `/shared/rescan` | Compartidos |
-| GET | `/ws` | WebSocket de eventos (`status`, `serversChanged`, `searchUpdated`, `downloadsChanged`, …) |
+| GET · PUT | `/settings` | Ajustes editables, con bloqueos y límites · cambiar (solo los campos enviados) |
+| GET | `/security` | Estado de seguridad: túnel, puerto, contadores, baneos |
+| DELETE | `/security/bans/{ip}` | Retirar un baneo |
+| GET | `/logs?after=<id>` | Líneas del registro de auditoría (vacío si está apagado) |
+| GET | `/logs/download` | `audit.log` completo (404 si está apagado) |
+| GET | `/ws` | WebSocket de eventos (`status`, `serversChanged`, `searchUpdated`, `downloadsChanged`, `logLine`, …) |
 
 ## Estructura
 
 ```
 crates/
-  ed2k-proto/     protocolo sin E/S: codec, tags, mensajes, hash, enlaces, server.met
-  rustmule-core/  motor: conexión al servidor, búsquedas, cola, compartidos, escucha de pares
+  ed2k-proto/     protocolo sin E/S: codec, tags, mensajes servidor y pares,
+                  ofuscación (RC4/DH), hash, enlaces, server.met
+  rustmule-core/  motor: conexión ofuscada al servidor, búsquedas, descargas,
+                  almacenamiento confinado (cap-std), guardia de red, escucha de pares
   rustmuled/      binario: axum (REST + WebSocket) y arranque
 frontend/         Vite + React + TypeScript + Tailwind v4 + shadcn/ui + TanStack Query
 scripts/          servidor eD2k falso para pruebas
@@ -174,15 +367,10 @@ new-york). `components.json` está configurado, así que puedes añadir más con
 
 ## Hoja de ruta
 
-1. **Fase 2 – transferencias:** protocolo entre clientes (`OP_REQUESTFILENAME`,
-   `OP_SETREQFILEID`, `OP_STARTUPLOADREQ`, `OP_REQUESTPARTS`, `OP_SENDINGPART`,
-   paquetes comprimidos), ficheros `.part` + `.part.met`, verificación por
-   partes con el hashset, cola de subida y créditos, conexiones *callback*
-   para fuentes LowID.
-2. **Fase 3 – red:** UDP de servidores (búsquedas globales, fuentes), Kad 2.0,
-   ofuscación.
-3. **Interfaz:** login, estadísticas y gráficas de velocidad, categorías,
-   vista previa.
+1. **Subidas** con la misma política: solo ficheros completos, ofuscadas, cola
+   con límites, y créditos con identificación segura.
+2. **Red:** búsquedas globales por UDP, Kad 2.0 ofuscado.
+3. **Interfaz:** login, estadísticas y gráficas de velocidad, categorías.
 
 ## Licencia
 

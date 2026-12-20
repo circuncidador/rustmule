@@ -1,22 +1,40 @@
 //! rustmule daemon: starts the engine and serves the HTTP API.
 
 mod api;
+mod audit;
 
 use std::net::SocketAddr;
 
 use anyhow::Context;
 use rustmule_core::{Config, Engine};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    // `rustmuled hash <file>...` prints eD2k links and exits.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("hash") {
+        return hash_files(&args[1..]);
+    }
 
     let config = Config::from_env();
+
+    // Console output follows RUST_LOG; the audit layer has its own filter so
+    // the UI log window works whatever RUST_LOG says.
+    let audit = audit::Audit::new(&config.data_dir);
+    let audit_filter = audit.clone();
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        ))
+        .with(
+            audit
+                .layer()
+                .with_filter(filter_fn(move |meta| audit_filter.wants(meta))),
+        )
+        .init();
     let api_addr: SocketAddr = std::env::var("RUSTMULE_API_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_owned())
         .parse()
@@ -28,19 +46,56 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to start engine")?;
 
-    let app = api::router(engine.clone(), cors_origin.as_deref())?;
+    let current = engine.settings().values;
+    audit.configure(current.audit_log, current.audit_verbose);
+
+    let app = api::router(engine.clone(), audit, cors_origin.as_deref())?;
     let listener = tokio::net::TcpListener::bind(api_addr)
         .await
         .with_context(|| format!("cannot bind API to {api_addr}"))?;
     tracing::info!(%api_addr, "API listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("API server failed")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("API server failed")?;
 
-    engine.disconnect();
+    engine.shutdown();
     tracing::info!("bye");
+    Ok(())
+}
+
+fn hash_files(paths: &[String]) -> anyhow::Result<()> {
+    use std::io::Read;
+    if paths.is_empty() {
+        anyhow::bail!("usage: rustmuled hash <file>...");
+    }
+    for path in paths {
+        let mut f = std::fs::File::open(path).with_context(|| format!("cannot open {path}"))?;
+        let mut hasher = ed2k_proto::hash::Ed2kHasher::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut size = 0u64;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            hasher.update(&buf[..n]);
+        }
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+        let link = ed2k_proto::link::Ed2kLink::File {
+            name,
+            size,
+            hash: hasher.finalize().file,
+        };
+        println!("{link}");
+    }
     Ok(())
 }
 

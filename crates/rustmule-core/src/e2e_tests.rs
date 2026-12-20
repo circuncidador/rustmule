@@ -1,0 +1,537 @@
+//! End-to-end tests against a fake eD2k server and a fake uploader that speak
+//! the real wire format, obfuscation included.
+
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use bytes::{BufMut, Bytes, BytesMut};
+use ed2k_proto::codec::{Ed2kCodec, RawPacket};
+use ed2k_proto::hash::{PART_SIZE, hash_bytes};
+use ed2k_proto::obfuscation::{self, DH_BYTES, DhServer};
+use ed2k_proto::opcodes::{Protocol, client_server as cs, ft, server_client as sc};
+use ed2k_proto::peer::{self, HelloInfo, PeerMessage, op};
+use ed2k_proto::tag::{self, Tag, TagValue};
+use ed2k_proto::{ClientId, FileHash, UserHash};
+use futures::{SinkExt, StreamExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio_util::codec::Framed;
+
+use crate::crypt_stream::{self, CryptStream};
+use crate::model::{
+    AddDownload, ConnectionStatus, DownloadState, Event, SearchRequest, SearchState,
+};
+use crate::{Config, Engine, ObfuscationMode};
+
+type Conn = Framed<CryptStream<TcpStream>, Ed2kCodec>;
+
+const PEER_HASH: UserHash = UserHash([0x42; 16]);
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rustmule-e2e-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn config(dir: &Path) -> Config {
+    Config {
+        tcp_port: 0,
+        data_dir: dir.join("config"),
+        incoming_dir: dir.join("incoming"),
+        temp_dir: dir.join("temp"),
+        obfuscation: ObfuscationMode::Required,
+        allow_private_peers: true,
+        ..Config::default()
+    }
+}
+
+/// eserver side of the DH handshake.
+async fn server_handshake(mut s: TcpStream) -> CryptStream<TcpStream> {
+    let mut marker = [0u8; 1];
+    s.read_exact(&mut marker).await.unwrap();
+    assert!(
+        !obfuscation::is_protocol_marker(marker[0]),
+        "client must not connect in plain"
+    );
+    let mut client_pub = [0u8; DH_BYTES];
+    s.read_exact(&mut client_pub).await.unwrap();
+    let mut padlen = [0u8; 1];
+    s.read_exact(&mut padlen).await.unwrap();
+    let mut pad = vec![0u8; usize::from(padlen[0])];
+    s.read_exact(&mut pad).await.unwrap();
+
+    let dh = DhServer::new(rand::random());
+    s.write_all(&dh.public()).await.unwrap();
+    let mut keys = dh.finish(&client_pub).unwrap();
+    let mut head = obfuscation::MAGIC_SYNC.to_le_bytes().to_vec();
+    head.extend_from_slice(&[0, 0, 0]);
+    keys.send.apply(&mut head);
+    s.write_all(&head).await.unwrap();
+
+    let mut answer = [0u8; 6];
+    s.read_exact(&mut answer).await.unwrap();
+    keys.recv.apply(&mut answer);
+    obfuscation::check_sync([answer[0], answer[1], answer[2], answer[3]]).unwrap();
+    let mut pad = vec![0u8; usize::from(answer[5])];
+    s.read_exact(&mut pad).await.unwrap();
+    keys.recv.apply(&mut pad);
+    CryptStream::encrypted(s, keys, Vec::new())
+}
+
+async fn next(conn: &mut Conn) -> RawPacket {
+    tokio::time::timeout(Duration::from_secs(20), conn.next())
+        .await
+        .expect("timed out waiting for a packet")
+        .expect("connection closed")
+        .expect("bad packet")
+}
+
+async fn wait_for(
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    pred: impl Fn(&Event) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(ev) = events.recv().await
+                && pred(&ev)
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for event");
+}
+
+/// Answers UDP status pings, advertising `obfu_port` for obfuscated TCP.
+async fn udp_status_responder(sock: UdpSocket, obfu_port: u16) {
+    let mut buf = [0u8; 64];
+    loop {
+        let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+            return;
+        };
+        if n < 6 || buf[1] != 0x96 {
+            continue;
+        }
+        let mut r = vec![0xE3, 0x97];
+        r.extend_from_slice(&buf[2..6]);
+        for v in [10u32, 20, 30, 0, 0, 0x0400, 0] {
+            r.extend_from_slice(&v.to_le_bytes());
+        }
+        r.extend_from_slice(&0u16.to_le_bytes());
+        r.extend_from_slice(&obfu_port.to_le_bytes());
+        r.extend_from_slice(&0u32.to_le_bytes());
+        let _ = sock.send_to(&r, from).await;
+    }
+}
+
+/// Fake server: obfuscated login, then serves sources for `file` pointing at
+/// the fake peer.
+async fn fake_server(listener: TcpListener, file: FileHash, peer_port: u16) {
+    let (tcp, _) = listener.accept().await.unwrap();
+    let mut conn = Framed::new(server_handshake(tcp).await, Ed2kCodec::default());
+    let login = next(&mut conn).await;
+    assert_eq!(login.opcode, cs::LOGIN_REQUEST);
+    let id = ClientId::from_ip(Ipv4Addr::new(80, 1, 2, 3));
+    conn.send(RawPacket::edonkey(
+        sc::ID_CHANGE,
+        id.0.to_le_bytes().to_vec(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let Some(Ok(pkt)) = conn.next().await else {
+            return;
+        };
+        if pkt.opcode == cs::GET_SOURCES && pkt.payload[..16] == file.0 {
+            let mut b = BytesMut::new();
+            b.put_slice(&file.0);
+            b.put_u8(1);
+            b.put_slice(&[127, 0, 0, 1]);
+            b.put_u16_le(peer_port);
+            b.put_u8(0x80 | 0x07);
+            b.put_slice(&PEER_HASH.0);
+            conn.send(RawPacket::edonkey(sc::FOUND_SOURCES_OBFU, b.freeze()))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+/// Fake uploader holding `content`. With `corrupt`, part 1 is served with a
+/// flipped byte.
+async fn fake_peer(listener: TcpListener, content: Bytes, corrupt: bool) {
+    let digest = hash_bytes(&content);
+    loop {
+        let Ok((tcp, _)) = listener.accept().await else {
+            return;
+        };
+        let content = content.clone();
+        let parts = digest.parts.clone();
+        let file = digest.file;
+        tokio::spawn(async move {
+            // Must be obfuscated: refuse plain.
+            let Ok(stream) = crypt_stream::accept(tcp, &PEER_HASH, false).await else {
+                return;
+            };
+            let mut conn = Framed::new(stream, Ed2kCodec::with_max_packet(1 << 20));
+            let Some(Ok(hello)) = conn.next().await else {
+                return;
+            };
+            let Ok(PeerMessage::Hello(h)) = PeerMessage::from_packet(&hello) else {
+                return;
+            };
+            assert!(
+                h.crypt & peer::crypt_flags::REQUIRED != 0,
+                "client announces required obfuscation"
+            );
+            let me = HelloInfo::ours(
+                PEER_HASH,
+                ClientId(0x0101_0101),
+                4662,
+                "uploader",
+                "0.0.0.0:0".parse().unwrap(),
+                0x07,
+            );
+            conn.send(me.to_answer()).await.unwrap();
+
+            while let Some(Ok(pkt)) = conn.next().await {
+                match (pkt.protocol, pkt.opcode) {
+                    (Protocol::Edonkey, op::REQUEST_FILENAME) => {
+                        let mut b = BytesMut::new();
+                        b.put_slice(&file.0);
+                        b.put_u16_le(7);
+                        b.put_slice(b"x/../..");
+                        conn.send(RawPacket::edonkey(op::REQ_FILENAME_ANSWER, b.freeze()))
+                            .await
+                            .unwrap();
+                    }
+                    (Protocol::Edonkey, op::SET_REQ_FILE_ID) => {
+                        let mut b = BytesMut::new();
+                        b.put_slice(&file.0);
+                        b.put_u16_le(0); // complete file
+                        conn.send(RawPacket::edonkey(op::FILE_STATUS, b.freeze()))
+                            .await
+                            .unwrap();
+                    }
+                    (Protocol::Edonkey, op::HASHSET_REQUEST) => {
+                        let mut b = BytesMut::new();
+                        b.put_slice(&file.0);
+                        b.put_u16_le(u16::try_from(parts.len()).unwrap());
+                        for p in &parts {
+                            b.put_slice(&p.0);
+                        }
+                        conn.send(RawPacket::edonkey(op::HASHSET_ANSWER, b.freeze()))
+                            .await
+                            .unwrap();
+                    }
+                    (Protocol::Edonkey, op::START_UPLOAD_REQ) => {
+                        conn.send(RawPacket::edonkey(op::ACCEPT_UPLOAD_REQ, Bytes::new()))
+                            .await
+                            .unwrap();
+                    }
+                    (Protocol::Edonkey, op::REQUEST_PARTS) => {
+                        let p = &pkt.payload[16..];
+                        let v: Vec<u64> = (0..6)
+                            .map(|i| {
+                                u64::from(u32::from_le_bytes(
+                                    p[i * 4..i * 4 + 4].try_into().unwrap(),
+                                ))
+                            })
+                            .collect();
+                        for i in 0..3 {
+                            let (s, e) = (v[i], v[i + 3]);
+                            let mut pos = s;
+                            while pos < e {
+                                let end = (pos + 10_240).min(e);
+                                let mut data = content
+                                    [usize::try_from(pos).unwrap()..usize::try_from(end).unwrap()]
+                                    .to_vec();
+                                if corrupt && (PART_SIZE..2 * PART_SIZE).contains(&pos) {
+                                    data[0] ^= 0xFF;
+                                }
+                                let mut b = BytesMut::new();
+                                b.put_slice(&file.0);
+                                b.put_u32_le(u32::try_from(pos).unwrap());
+                                b.put_u32_le(u32::try_from(end).unwrap());
+                                b.put_slice(&data);
+                                if conn
+                                    .send(RawPacket::edonkey(op::SENDING_PART, b.freeze()))
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                                pos = end;
+                            }
+                        }
+                    }
+                    (Protocol::Edonkey, op::CANCEL_TRANSFER) => return,
+                    _ => {}
+                }
+            }
+        });
+    }
+}
+
+fn test_content() -> Bytes {
+    // Three parts: two full, one short; deterministic pseudo-random bytes.
+    let len = usize::try_from(2 * PART_SIZE + 12_345).unwrap();
+    let mut x: u32 = 0x1234_5678;
+    Bytes::from(
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 24) as u8
+            })
+            .collect::<Vec<u8>>(),
+    )
+}
+
+async fn start_download_scenario(name: &str, corrupt: bool) -> (Engine, PathBuf, Bytes, FileHash) {
+    let dir = temp_dir(name);
+    let content = test_content();
+    let file = hash_bytes(&content).file;
+
+    let peer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_port = peer_listener.local_addr().unwrap().port();
+    tokio::spawn(fake_peer(peer_listener, content.clone(), corrupt));
+
+    let server_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_port = server_listener.local_addr().unwrap().port();
+    if let Ok(udp) = UdpSocket::bind(("127.0.0.1", server_port + 4)).await {
+        tokio::spawn(udp_status_responder(udp, server_port));
+    }
+    tokio::spawn(fake_server(server_listener, file, peer_port));
+
+    let engine = Engine::start(config(&dir)).await.unwrap();
+    let mut events = engine.subscribe();
+    let s = engine.add_server("127.0.0.1", server_port, None).unwrap();
+    engine.connect(Some(&s.id)).unwrap();
+    wait_for(&mut events, |e| {
+        matches!(e, Event::Status(s) if matches!(s.connection, ConnectionStatus::Connected { obfuscated: true, .. }))
+    })
+    .await;
+
+    engine
+        .add_download(AddDownload::File {
+            hash: file,
+            name: "../../escape.bin".into(),
+            size: content.len() as u64,
+        })
+        .unwrap();
+    (engine, dir, content, file)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obfuscated_download_end_to_end() {
+    let (engine, dir, content, _) = start_download_scenario("download", false).await;
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let d = &engine.downloads()[0];
+            if d.state == DownloadState::Complete {
+                break;
+            }
+            assert_ne!(
+                d.state,
+                DownloadState::Error,
+                "download failed: {:?}",
+                d.error
+            );
+            if std::env::var("E2E_DEBUG").is_ok() {
+                eprintln!(
+                    "{:?} {} {} src={} act={} q={} parts={}",
+                    d.state,
+                    d.transferred,
+                    d.speed,
+                    d.sources,
+                    d.active_sources,
+                    d.queued_sources,
+                    d.parts
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("download did not finish");
+
+    let d = &engine.downloads()[0];
+    let name = d.file_name.clone().unwrap();
+    assert_eq!(name, "_.._escape.bin", "name was sanitised");
+    let got = std::fs::read(dir.join("incoming").join(&name)).unwrap();
+    assert!(got == content, "downloaded file matches byte for byte");
+    // Nothing escaped the incoming folder.
+    assert!(!dir.join("escape.bin").exists());
+    assert!(!dir.parent().unwrap().join("escape.bin").exists());
+    // Temp is clean.
+    assert_eq!(std::fs::read_dir(dir.join("temp")).unwrap().count(), 0);
+    assert!(engine.security_status().bans.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn corrupt_peer_gets_banned() {
+    let (engine, dir, _, _) = start_download_scenario("corrupt", true).await;
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if !engine.security_status().bans.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("corrupt peer was never banned");
+
+    let sec = engine.security_status();
+    assert_eq!(sec.bans[0].ip, "127.0.0.1");
+    assert!(sec.counters.corrupt_parts >= 1);
+    let d = &engine.downloads()[0];
+    assert_ne!(d.state, DownloadState::Complete);
+    assert_ne!(
+        d.parts.chars().nth(1),
+        Some('3'),
+        "corrupt part never verified"
+    );
+    // The good parts from the same peer did pass their check: the ban is
+    // about part 1 only, not a broken hash routine.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let p = engine.downloads()[0].parts.clone();
+            if p.starts_with('3') && p.ends_with('3') {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("good parts should verify");
+    assert_eq!(
+        std::fs::read_dir(dir.join("incoming")).unwrap().count(),
+        0,
+        "nothing reached incoming"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn obfuscated_login_and_search() {
+    let dir = temp_dir("search");
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    if let Ok(udp) = UdpSocket::bind(("127.0.0.1", port + 4)).await {
+        tokio::spawn(udp_status_responder(udp, port));
+    }
+
+    let engine = Engine::start(config(&dir)).await.unwrap();
+    let mut events = engine.subscribe();
+    let info = engine
+        .add_server("127.0.0.1", port, Some("fake".into()))
+        .unwrap();
+    engine.connect(Some(&info.id)).unwrap();
+
+    let (tcp, _) = server.accept().await.unwrap();
+    let mut conn = Framed::new(server_handshake(tcp).await, Ed2kCodec::default());
+    let login = next(&mut conn).await;
+    assert_eq!(login.opcode, cs::LOGIN_REQUEST);
+    let flags = {
+        let mut p = &login.payload[22..];
+        tag::decode_list(&mut p)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.is(0x20))
+            .and_then(|t| t.as_u64())
+            .unwrap()
+    };
+    assert_eq!(
+        flags & 0x0E00,
+        0x0E00,
+        "login asks for required obfuscation"
+    );
+
+    let mut msg = BytesMut::new();
+    msg.put_u16_le(7);
+    msg.put_slice(b"welcome");
+    conn.send(RawPacket::edonkey(sc::SERVER_MESSAGE, msg.freeze()))
+        .await
+        .unwrap();
+    let id = ClientId::from_ip(Ipv4Addr::new(80, 1, 2, 3));
+    conn.send(RawPacket::edonkey(
+        sc::ID_CHANGE,
+        id.0.to_le_bytes().to_vec(),
+    ))
+    .await
+    .unwrap();
+    wait_for(&mut events, |e| {
+        matches!(e, Event::Status(s) if matches!(s.connection, ConnectionStatus::Connected { obfuscated: true, .. }))
+    })
+    .await;
+    assert_eq!(engine.server_messages()[0].text, "welcome");
+
+    // Shared files are not announced while uploads are off.
+    let offer = next(&mut conn).await;
+    assert_eq!(offer.opcode, cs::OFFER_FILES);
+    assert_eq!(&offer.payload[..4], &[0, 0, 0, 0]);
+    assert_eq!(next(&mut conn).await.opcode, cs::GET_SERVER_LIST);
+
+    let search_id = engine
+        .search(SearchRequest {
+            text: "debian".into(),
+            file_type: None,
+            min_size: None,
+            max_size: None,
+            extension: None,
+        })
+        .unwrap();
+    assert_eq!(next(&mut conn).await.opcode, cs::SEARCH_REQUEST);
+    let mut res = BytesMut::new();
+    res.put_u32_le(1);
+    res.put_slice(&[0xAB; 16]);
+    res.put_u32_le(0);
+    res.put_u16_le(0);
+    tag::encode_list(
+        &[
+            Tag::id(ft::FILENAME, TagValue::Str("debian-13.iso".into())),
+            Tag::id(ft::FILESIZE, TagValue::U32(700_000_000)),
+            Tag::id(ft::SOURCES, TagValue::U32(42)),
+        ],
+        &mut res,
+    );
+    res.put_u8(0);
+    conn.send(RawPacket::edonkey(sc::SEARCH_RESULT, res.freeze()))
+        .await
+        .unwrap();
+    wait_for(&mut events, |e| {
+        matches!(
+            e,
+            Event::SearchUpdated {
+                state: SearchState::Finished,
+                ..
+            }
+        )
+    })
+    .await;
+    assert_eq!(
+        engine.search_info(search_id).unwrap().results[0].sources,
+        42
+    );
+
+    // The UDP probe taught us the obfuscation port.
+    assert_eq!(engine.servers()[0].obfuscation_port, Some(port));
+
+    drop(conn);
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Status(s) if matches!(s.connection, ConnectionStatus::Disconnected)),
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

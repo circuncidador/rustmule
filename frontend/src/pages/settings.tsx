@@ -1,0 +1,459 @@
+import { useMemo, useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { FolderPlus, Lock, RotateCcw, Save, Trash2, TriangleAlert } from 'lucide-react'
+import { toast } from 'sonner'
+
+import { PageHeader } from '@/components/page'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { api, type ObfuscationMode, type SettingKey, type Settings, type SettingsView } from '@/lib/api'
+import { toastError } from '@/lib/mutations'
+import { cn } from '@/lib/utils'
+
+export function SettingsPage() {
+  const query = useQuery({ queryKey: ['settings'], queryFn: api.settings })
+  if (!query.data) {
+    return (
+      <div className="p-4 md:p-6">
+        <PageHeader title="Configuración" description="Cargando…" />
+      </div>
+    )
+  }
+  // Remount with fresh values whenever the saved settings change.
+  return <SettingsForm key={JSON.stringify(query.data.values)} view={query.data} />
+}
+
+function changedFields(draft: Settings, saved: Settings): Partial<Settings> {
+  const out: Partial<Settings> = {}
+  for (const k of Object.keys(saved) as SettingKey[]) {
+    if (JSON.stringify(draft[k]) !== JSON.stringify(saved[k])) {
+      ;(out as Record<string, unknown>)[k] = draft[k]
+    }
+  }
+  return out
+}
+
+function SettingsForm({ view }: { view: SettingsView }) {
+  const queryClient = useQueryClient()
+  const [draft, setDraft] = useState<Settings>(view.values)
+  const [newDir, setNewDir] = useState('')
+
+  const saved = view.values
+  const changes = useMemo(() => changedFields(draft, saved), [draft, saved])
+  const dirty = Object.keys(changes).length > 0
+
+  const save = useMutation({
+    mutationFn: () => api.updateSettings(changes),
+    onSuccess: (v) => {
+      queryClient.setQueryData(['settings'], v)
+      toast.success(
+        v.restartRequired.length > 0
+          ? 'Guardado. Algunos cambios se aplicarán al reiniciar rustmule.'
+          : 'Configuración guardada',
+      )
+    },
+    onError: toastError,
+  })
+
+  const locked = (k: SettingKey) => view.locked.includes(k)
+  const set = <K extends SettingKey>(k: K, v: Settings[K]) => setDraft((d) => ({ ...d, [k]: v }))
+  const num = (k: 'tcpPort' | 'maxPeerConnections' | 'maxSessionsPerFile', raw: string) => {
+    const v = Number(raw.replace(/\D/g, ''))
+    if (Number.isFinite(v)) set(k, v)
+  }
+
+  const { limits, fixed } = view
+  const portOk = draft.tcpPort >= limits.portMin && draft.tcpPort <= 65535
+  const connOk = draft.maxPeerConnections >= limits.maxConnections[0] && draft.maxPeerConnections <= limits.maxConnections[1]
+  const sessOk =
+    draft.maxSessionsPerFile >= limits.sessionsPerFile[0] && draft.maxSessionsPerFile <= limits.sessionsPerFile[1]
+  const nickOk = draft.nickname.trim().length > 0 && draft.nickname.trim().length <= limits.nickMaxChars
+  const valid = portOk && connOk && sessOk && nickOk
+
+  const addDir = () => {
+    const d = newDir.trim()
+    if (!d) return
+    if (!d.startsWith('/')) {
+      toast.error('Usa una ruta absoluta dentro del contenedor, por ejemplo /shared/musica')
+      return
+    }
+    if (!draft.sharedDirs.includes(d)) set('sharedDirs', [...draft.sharedDirs, d])
+    setNewDir('')
+  }
+
+  return (
+    <div className="space-y-6 p-4 pb-24 md:p-6 md:pb-24">
+      <PageHeader
+        title="Configuración"
+        description="Ajustes habituales. Los marcados con candado los fija docker-compose.yml y no se pueden cambiar desde aquí."
+      />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>General</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <Field
+            label="Nick"
+            hint={`Lo ven el servidor y los demás clientes. Máximo ${limits.nickMaxChars} caracteres. Se aplica al reconectar.`}
+            locked={locked('nickname')}
+            error={!nickOk ? 'Escribe un nick' : undefined}
+          >
+            <Input
+              value={draft.nickname}
+              maxLength={limits.nickMaxChars}
+              onChange={(e) => set('nickname', e.target.value)}
+              disabled={locked('nickname')}
+              className="max-w-xs"
+            />
+          </Field>
+          <Separator />
+          <ToggleField
+            label="Conectar al arrancar"
+            hint="Conecta al mejor servidor al iniciar y vuelve a conectar si se cae la conexión."
+            checked={draft.autoConnect}
+            onChange={(v) => set('autoConnect', v)}
+            locked={locked('autoConnect')}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Red</CardTitle>
+          <CardDescription>Conexiones con otros clientes.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <Field
+            label="Puerto TCP"
+            hint={
+              fixed.portFromVpn
+                ? 'Lo asigna la VPN y rustmule lo sigue automáticamente.'
+                : locked('tcpPort')
+                  ? 'Tiene que coincidir con el puerto publicado en docker-compose y redirigido en tu router.'
+                  : 'Redirígelo en el router para tener HighID. Se aplica al momento.'
+            }
+            locked={locked('tcpPort')}
+            error={!portOk ? `Entre ${limits.portMin} y 65535` : undefined}
+          >
+            <Input
+              inputMode="numeric"
+              value={String(draft.tcpPort)}
+              onChange={(e) => num('tcpPort', e.target.value)}
+              disabled={locked('tcpPort')}
+              className="w-32"
+            />
+          </Field>
+          <Separator />
+          <Field
+            label="Conexiones simultáneas"
+            hint="Conexiones salientes a otros clientes, en total."
+            locked={locked('maxPeerConnections')}
+            error={!connOk ? `Entre ${limits.maxConnections[0]} y ${limits.maxConnections[1]}` : undefined}
+          >
+            <Input
+              inputMode="numeric"
+              value={String(draft.maxPeerConnections)}
+              onChange={(e) => num('maxPeerConnections', e.target.value)}
+              disabled={locked('maxPeerConnections')}
+              className="w-32"
+            />
+          </Field>
+          <Field
+            label="Fuentes simultáneas por descarga"
+            hint="Con cuántos clientes se baja a la vez cada fichero."
+            locked={locked('maxSessionsPerFile')}
+            error={!sessOk ? `Entre ${limits.sessionsPerFile[0]} y ${limits.sessionsPerFile[1]}` : undefined}
+          >
+            <Input
+              inputMode="numeric"
+              value={String(draft.maxSessionsPerFile)}
+              onChange={(e) => num('maxSessionsPerFile', e.target.value)}
+              disabled={locked('maxSessionsPerFile')}
+              className="w-32"
+            />
+          </Field>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Privacidad</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <Field
+            label="Ofuscación de protocolo"
+            hint="Cifra el tráfico frente a tu proveedor de Internet."
+            locked={locked('obfuscation')}
+          >
+            <Select
+              value={draft.obfuscation}
+              onValueChange={(v) => set('obfuscation', v as ObfuscationMode)}
+              disabled={locked('obfuscation')}
+            >
+              <SelectTrigger className="w-56">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="required">Obligatoria</SelectItem>
+                <SelectItem value="preferred">Preferida</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          {draft.obfuscation === 'preferred' && !locked('obfuscation') ? (
+            <Warning>
+              Con «Preferida» rustmule acepta servidores y clientes sin cifrar cuando no hay otra opción. Tu proveedor
+              podría ver que usas eD2k y qué transfieres.
+            </Warning>
+          ) : null}
+          <Separator />
+          <ToggleField
+            label="Nueva identidad en cada arranque"
+            hint="Cambia tu user hash al iniciar para que nadie pueda enlazar tus sesiones. Al desactivarlo se conserva el actual."
+            checked={draft.rotateUserHash}
+            onChange={(v) => set('rotateUserHash', v)}
+            locked={locked('rotateUserHash')}
+            restart={view.restartRequired.includes('rotateUserHash')}
+          />
+          <Separator />
+          <ToggleField
+            label="Anunciar compartidos al servidor"
+            hint="Todavía no hay subidas: anunciarlos solo revelaría lo que tienes sin servirlo. Déjalo apagado de momento."
+            checked={draft.announceShared}
+            onChange={(v) => set('announceShared', v)}
+            locked={locked('announceShared')}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Auditoría</CardTitle>
+          <CardDescription>Registro de lo que hace rustmule, visible en la página «Registro».</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <ToggleField
+            label="Registro de auditoría"
+            hint="Guarda conexiones, errores y bloqueos en audit.log dentro de la carpeta de configuración (máx. 10 MB, rota solo) y los muestra en vivo."
+            checked={draft.auditLog}
+            onChange={(v) => set('auditLog', v)}
+            locked={locked('auditLog')}
+          />
+          <ToggleField
+            label="Detalle de protocolo"
+            hint="Añade los pasos internos de cada conexión (handshakes, sesiones con clientes). Útil para diagnosticar; genera mucho más texto."
+            checked={draft.auditVerbose}
+            onChange={(v) => set('auditVerbose', v)}
+            locked={locked('auditVerbose') || !draft.auditLog}
+          />
+          {draft.auditLog ? (
+            <Warning>
+              El registro contiene IPs de servidores y clientes y nombres de archivos. Queda en tu disco sin cifrar:
+              apágalo cuando no lo necesites si te preocupa que alguien con acceso al equipo vea tu actividad.
+            </Warning>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Carpetas compartidas</CardTitle>
+          <CardDescription>
+            La carpeta de descargas completas (<code className="text-xs">{fixed.incomingDir}</code>) siempre se incluye.
+            Para añadir otra, móntala antes en docker-compose.yml (por ejemplo{' '}
+            <code className="text-xs">- D:/Musica:/shared/musica:ro</code>) y escribe aquí su ruta dentro del
+            contenedor.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {locked('sharedDirs') ? <LockedNote /> : null}
+          {draft.sharedDirs.length === 0 ? (
+            <p className="text-muted-foreground text-sm">Ninguna carpeta extra.</p>
+          ) : (
+            <ul className="divide-y rounded-md border">
+              {draft.sharedDirs.map((d) => (
+                <li key={d} className="flex items-center gap-2 px-3 py-2">
+                  <code className="flex-1 truncate text-xs">{d}</code>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={`Quitar ${d}`}
+                    disabled={locked('sharedDirs')}
+                    onClick={() =>
+                      set(
+                        'sharedDirs',
+                        draft.sharedDirs.filter((x) => x !== d),
+                      )
+                    }
+                  >
+                    <Trash2 />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              addDir()
+            }}
+          >
+            <Input
+              value={newDir}
+              onChange={(e) => setNewDir(e.target.value)}
+              placeholder="/shared/musica"
+              className="max-w-sm font-mono text-xs"
+              disabled={locked('sharedDirs') || draft.sharedDirs.length >= limits.maxSharedDirs}
+            />
+            <Button type="submit" variant="outline" disabled={locked('sharedDirs') || !newDir.trim()}>
+              <FolderPlus /> Añadir
+            </Button>
+          </form>
+          <p className="text-muted-foreground text-xs">
+            Por seguridad no se aceptan carpetas del sistema ni las que contengan la configuración o los temporales.
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Lock className="size-4" /> Fijado por Docker
+          </CardTitle>
+          <CardDescription>Se cambia en docker-compose.yml y reiniciando el contenedor.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+            <dt className="text-muted-foreground">Descargas completas</dt>
+            <dd className="font-mono text-xs break-all">{fixed.incomingDir}</dd>
+            <dt className="text-muted-foreground">Temporales</dt>
+            <dd className="font-mono text-xs break-all">{fixed.tempDir}</dd>
+            <dt className="text-muted-foreground">Configuración</dt>
+            <dd className="font-mono text-xs break-all">{fixed.dataDir}</dd>
+            <dt className="text-muted-foreground">Interfaz VPN obligatoria</dt>
+            <dd className="text-xs">{fixed.requireInterface ?? 'ninguna (sin VPN)'}</dd>
+          </dl>
+        </CardContent>
+      </Card>
+
+      <div
+        className={cn(
+          'bg-background/95 fixed inset-x-0 bottom-8 z-20 border-t backdrop-blur transition-transform md:left-56',
+          dirty ? 'translate-y-0' : 'pointer-events-none translate-y-[200%]',
+        )}
+      >
+        <div className="flex items-center gap-3 px-4 py-3 md:px-6">
+          <span className="text-sm">
+            {Object.keys(changes).length === 1 ? '1 cambio sin guardar' : `${Object.keys(changes).length} cambios sin guardar`}
+          </span>
+          <div className="ml-auto flex gap-2">
+            <Button variant="ghost" onClick={() => setDraft(saved)} disabled={save.isPending}>
+              <RotateCcw /> Descartar
+            </Button>
+            <Button onClick={() => save.mutate()} disabled={!valid || save.isPending}>
+              <Save /> Guardar
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function LockBadge() {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Badge variant="outline" className="text-muted-foreground">
+          <Lock /> Docker
+        </Badge>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-64">
+        Fijado por una variable de entorno en docker-compose.yml. Quítala allí para gestionarlo desde esta página.
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function LockedNote() {
+  return (
+    <p className="text-muted-foreground flex items-center gap-2 text-sm">
+      <LockBadge /> Esta lista la fija docker-compose.yml.
+    </p>
+  )
+}
+
+function Field({
+  label,
+  hint,
+  locked,
+  error,
+  children,
+}: {
+  label: string
+  hint?: ReactNode
+  locked?: boolean
+  error?: string
+  children: ReactNode
+}) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-[16rem_1fr] sm:items-start sm:gap-6">
+      <div className="space-y-1">
+        <Label className="flex items-center gap-2">
+          {label} {locked ? <LockBadge /> : null}
+        </Label>
+        {hint ? <p className="text-muted-foreground text-xs">{hint}</p> : null}
+      </div>
+      <div className="space-y-1">
+        {children}
+        {error ? <p className="text-destructive text-xs">{error}</p> : null}
+      </div>
+    </div>
+  )
+}
+
+function ToggleField({
+  label,
+  hint,
+  checked,
+  onChange,
+  locked,
+  restart,
+}: {
+  label: string
+  hint: string
+  checked: boolean
+  onChange: (v: boolean) => void
+  locked?: boolean
+  restart?: boolean
+}) {
+  return (
+    <div className="flex items-start justify-between gap-6">
+      <div className="space-y-1">
+        <Label className="flex flex-wrap items-center gap-2">
+          {label} {locked ? <LockBadge /> : null}
+          {restart ? <Badge variant="warning">Se aplica al reiniciar</Badge> : null}
+        </Label>
+        <p className="text-muted-foreground max-w-xl text-xs">{hint}</p>
+      </div>
+      <Switch checked={checked} onCheckedChange={onChange} disabled={locked} aria-label={label} />
+    </div>
+  )
+}
+
+function Warning({ children }: { children: ReactNode }) {
+  return (
+    <div className="border-warning/40 bg-warning/10 flex gap-2 rounded-md border p-3 text-sm">
+      <TriangleAlert className="text-warning mt-0.5 size-4 shrink-0" />
+      <div>{children}</div>
+    </div>
+  )
+}

@@ -43,8 +43,10 @@ const HEADER_LEN: usize = 5;
 /// hostile server would need to exhaust memory.
 pub const DEFAULT_MAX_PACKET: usize = 2 * 1024 * 1024;
 
-/// Cap on inflated size of a packed packet (zip-bomb guard).
+/// Absolute cap on the inflated size of a packed packet (zip-bomb guard).
 const MAX_INFLATED: u64 = 8 * 1024 * 1024;
+/// A packed packet may inflate to at most this many times the packet limit.
+const MAX_INFLATE_RATIO: u64 = 4;
 
 /// `tokio_util` codec for eD2k TCP streams.
 #[derive(Clone, Debug)]
@@ -96,11 +98,20 @@ impl Decoder for Ed2kCodec {
         let opcode = body.get_u8();
 
         if protocol == Protocol::Packed {
+            let limit = (self.max_packet as u64)
+                .saturating_mul(MAX_INFLATE_RATIO)
+                .min(MAX_INFLATED);
             let mut inflated = Vec::new();
             ZlibDecoder::new(&body[..])
-                .take(MAX_INFLATED)
+                .take(limit + 1)
                 .read_to_end(&mut inflated)
                 .map_err(Error::Inflate)?;
+            if inflated.len() as u64 > limit {
+                return Err(Error::PacketTooLarge {
+                    size: inflated.len(),
+                    limit: usize::try_from(limit).unwrap_or(usize::MAX),
+                });
+            }
             return Ok(Some(RawPacket {
                 protocol: Protocol::Edonkey,
                 opcode,
@@ -179,6 +190,24 @@ mod tests {
         assert_eq!(pkt.protocol, Protocol::Edonkey);
         assert_eq!(pkt.opcode, 0x33);
         assert_eq!(&pkt.payload[..], b"payload");
+    }
+
+    #[test]
+    fn rejects_zip_bombs() {
+        // 1 MiB of zeros compresses to about 1 KiB.
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::best());
+        z.write_all(&vec![0u8; 1 << 20]).unwrap();
+        let compressed = z.finish().unwrap();
+        let mut buf = BytesMut::new();
+        buf.put_u8(0xD4);
+        buf.put_u32_le(u32::try_from(compressed.len() + 1).unwrap());
+        buf.put_u8(0x46);
+        buf.put_slice(&compressed);
+        // Limit 64 KiB → may inflate to 256 KiB at most.
+        let err = Ed2kCodec::with_max_packet(64 * 1024)
+            .decode(&mut buf)
+            .unwrap_err();
+        assert!(matches!(err, Error::PacketTooLarge { .. }));
     }
 
     #[test]

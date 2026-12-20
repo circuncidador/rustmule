@@ -11,6 +11,7 @@ export type ConnectionStatus =
       lowId: boolean
       users: number
       files: number
+      obfuscated: boolean
     }
 
 export interface HashingProgress {
@@ -38,6 +39,7 @@ export interface ServerInfo {
   users: number | null
   files: number | null
   failures: number
+  obfuscationPort: number | null
 }
 
 export interface ServerMessage {
@@ -78,7 +80,7 @@ export interface SearchInfo {
   results: SearchEntry[]
 }
 
-export type DownloadState = 'queued' | 'paused' | 'complete'
+export type DownloadState = 'queued' | 'downloading' | 'paused' | 'complete' | 'error'
 
 export interface DownloadInfo {
   hash: string
@@ -88,8 +90,43 @@ export interface DownloadInfo {
   transferred: number
   speed: number
   sources: number
+  queuedSources: number
+  activeSources: number
+  /** One char per part: 0 missing, 1 partial, 2 downloaded, 3 verified. */
+  parts: string
+  fileName: string | null
+  error: string | null
   addedAt: number
   link: string
+}
+
+export interface BanInfo {
+  ip: string
+  until: number
+  reason: string
+}
+
+export interface SecurityStatus {
+  obfuscation: 'required' | 'preferred'
+  tunnel: { interface: string; up: boolean } | null
+  tcpPort: number
+  forwardedPort: number | null
+  rotateUserHash: boolean
+  announceShared: boolean
+  ipfilterRanges: number
+  bans: BanInfo[]
+  counters: {
+    rejectedNotPublic: number
+    rejectedFiltered: number
+    rejectedBanned: number
+    rejectedPlain: number
+    rejectedLimit: number
+    handshakeFailures: number
+    protocolViolations: number
+    corruptParts: number
+    skippedPlainSources: number
+  }
+  incomingDir: string
 }
 
 export interface SharedFileInfo {
@@ -100,6 +137,61 @@ export interface SharedFileInfo {
   link: string
 }
 
+export type ObfuscationMode = 'required' | 'preferred'
+
+export interface Settings {
+  nickname: string
+  autoConnect: boolean
+  tcpPort: number
+  obfuscation: ObfuscationMode
+  rotateUserHash: boolean
+  announceShared: boolean
+  sharedDirs: string[]
+  maxPeerConnections: number
+  maxSessionsPerFile: number
+  auditLog: boolean
+  auditVerbose: boolean
+}
+
+export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace'
+
+export interface LogEntry {
+  id: number
+  /** Unix time in ms. */
+  ts: number
+  level: LogLevel
+  target: string
+  message: string
+}
+
+export interface LogPage {
+  enabled: boolean
+  verbose: boolean
+  entries: LogEntry[]
+}
+
+export type SettingKey = keyof Settings
+
+export interface SettingsView {
+  values: Settings
+  locked: SettingKey[]
+  restartRequired: SettingKey[]
+  fixed: {
+    dataDir: string
+    incomingDir: string
+    tempDir: string
+    requireInterface: string | null
+    portFromVpn: boolean
+  }
+  limits: {
+    nickMaxChars: number
+    portMin: number
+    maxConnections: [number, number]
+    sessionsPerFile: [number, number]
+    maxSharedDirs: number
+  }
+}
+
 export type EngineEvent =
   | ({ type: 'status' } & Status)
   | { type: 'serversChanged' }
@@ -107,8 +199,12 @@ export type EngineEvent =
   | { type: 'searchUpdated'; id: number; resultCount: number; state: SearchInfo['state'] }
   | { type: 'downloadsChanged' }
   | { type: 'sharedChanged' }
+  | { type: 'securityChanged' }
+  | { type: 'settingsChanged' }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'resync' }
+  | { type: 'logLine'; data: LogEntry }
+  | { type: 'logResync' }
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? ''
 
@@ -134,7 +230,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     let message = `${res.status} ${res.statusText}`
     try {
       const data = (await res.json()) as { error?: string }
-      if (data.error) message = data.error
+      if (data.error) message = data.error.replace(/^invalid input: /, '')
     } catch {
       // Body was not JSON; keep the status text.
     }
@@ -173,6 +269,14 @@ export const api = {
 
   shared: () => request<SharedFileInfo[]>('GET', '/shared'),
   rescanShared: () => request<void>('POST', '/shared/rescan'),
+
+  security: () => request<SecurityStatus>('GET', '/security'),
+  settings: () => request<SettingsView>('GET', '/settings'),
+  updateSettings: (changes: Partial<Settings>) => request<SettingsView>('PUT', '/settings', changes),
+  unban: (ip: string) => request<void>('DELETE', `/security/bans/${enc(ip)}`),
+
+  logs: (after = 0) => request<LogPage>('GET', `/logs?after=${after}`),
+  logsDownloadUrl: () => `${BASE}/api/logs/download`,
 }
 
 export function wsUrl(): string {

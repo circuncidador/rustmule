@@ -5,7 +5,7 @@ members = ["crates/ed2k-proto", "crates/rustmule-core", "crates/rustmuled"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/your-user/rustmule"
 
@@ -19,6 +19,9 @@ bytes = "1"
 flate2 = "1"
 futures = "0.3"
 md4 = "0.10"
+md-5 = "0.10"
+num-bigint = "0.4"
+cap-std = "4"
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

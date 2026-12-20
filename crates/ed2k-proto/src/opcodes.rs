@@ -135,6 +135,28 @@ pub mod srv_cap {
     pub const UNICODE: u32 = 0x0010;
     /// We support files above 4 GiB.
     pub const LARGE_FILES: u32 = 0x0100;
+    /// We support obfuscation.
+    pub const SUPPORT_CRYPT: u32 = 0x0200;
+    /// We prefer obfuscation.
+    pub const REQUEST_CRYPT: u32 = 0x0400;
+    /// We require obfuscation (server should only give us obfuscation-capable sources).
+    pub const REQUIRE_CRYPT: u32 = 0x0800;
+}
+
+/// Server capability bits in `ID_CHANGE` (TCP) and UDP status replies.
+pub mod srv_flag {
+    /// TCP flag: the server accepts obfuscated TCP connections.
+    pub const TCP_OBFUSCATION: u32 = 0x0400;
+    /// UDP flag: the server accepts obfuscated TCP connections.
+    pub const UDP_TCP_OBFUSCATION: u32 = 0x0400;
+}
+
+/// Server UDP opcodes (UDP port = TCP port + 4).
+pub mod server_udp {
+    /// Status request with a challenge.
+    pub const GLOB_SERV_STAT_REQ: u8 = 0x96;
+    /// Status reply.
+    pub const GLOB_SERV_STAT_RES: u8 = 0x97;
 }
 
 /// File tag identifiers (search results, offers).
@@ -179,6 +201,10 @@ pub mod st {
     pub const MAX_USERS: u8 = 0x87;
     /// Server software version.
     pub const VERSION: u8 = 0x91;
+    /// UDP flags.
+    pub const UDP_FLAGS: u8 = 0x92;
+    /// TCP port for obfuscated connections.
+    pub const TCP_PORT_OBFUSCATION: u8 = 0x97;
 }
 
 /// eD2k protocol version we announce.

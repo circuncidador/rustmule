@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowDownUp, Copy, MoreHorizontal, Pause, Play, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowDownUp, Copy, MoreHorizontal, Pause, Play, Trash2 } from 'lucide-react'
 
 import { EmptyState, PageHeader, SourcesBar } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
@@ -12,7 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Progress } from '@/components/ui/progress'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   Table,
   TableBody,
@@ -24,11 +24,43 @@ import {
 import { api, type DownloadInfo, type DownloadState } from '@/lib/api'
 import { formatBytes, formatSpeed } from '@/lib/format'
 import { copyText, toastError } from '@/lib/mutations'
+import { cn } from '@/lib/utils'
 
-const STATE_LABEL: Record<DownloadState, { label: string; variant: 'secondary' | 'outline' | 'success' }> = {
-  queued: { label: 'En cola', variant: 'secondary' },
+const STATE_LABEL: Record<
+  DownloadState,
+  { label: string; variant: 'secondary' | 'outline' | 'success' | 'default' | 'destructive' }
+> = {
+  queued: { label: 'Esperando', variant: 'secondary' },
+  downloading: { label: 'Descargando', variant: 'default' },
   paused: { label: 'Pausada', variant: 'outline' },
   complete: { label: 'Completa', variant: 'success' },
+  error: { label: 'Error', variant: 'destructive' },
+}
+
+const PART_CLASS: Record<string, string> = {
+  '0': 'bg-muted',
+  '1': 'bg-primary/40',
+  '2': 'bg-warning',
+  '3': 'bg-primary',
+}
+
+/** eMule-style bar: one segment per 9.28 MB part. */
+function PartsBar({ d }: { d: DownloadInfo }) {
+  const parts = d.state === 'complete' ? '3' : d.parts || '0'
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div className="flex h-2.5 w-full overflow-hidden rounded-sm" role="img" aria-label="Estado de las partes">
+          {parts.split('').map((c, i) => (
+            <div key={i} className={cn('h-full flex-1 border-r border-background last:border-r-0', PART_CLASS[c])} />
+          ))}
+        </div>
+      </TooltipTrigger>
+      <TooltipContent>
+        {[...parts].filter((c) => c === '3').length}/{parts.length} partes verificadas (MD4)
+      </TooltipContent>
+    </Tooltip>
+  )
 }
 
 export function TransfersPage() {
@@ -60,7 +92,7 @@ export function TransfersPage() {
               <TableRow>
                 <TableHead className="pl-4">Nombre</TableHead>
                 <TableHead className="text-right">Tamaño</TableHead>
-                <TableHead className="w-48">Progreso</TableHead>
+                <TableHead className="w-56">Progreso</TableHead>
                 <TableHead className="text-right">Velocidad</TableHead>
                 <TableHead>Fuentes</TableHead>
                 <TableHead>Estado</TableHead>
@@ -76,10 +108,21 @@ export function TransfersPage() {
         )}
       </Card>
 
-      <p className="text-muted-foreground text-xs">
-        Fase 1: rustmule ya pide fuentes al servidor y mantiene la cola. La transferencia de
-        partes entre clientes llega en la siguiente fase del backend.
-      </p>
+      <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <span className="flex items-center gap-1.5">
+          <span className="bg-primary inline-block size-2.5 rounded-sm" /> verificada
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="bg-warning inline-block size-2.5 rounded-sm" /> comprobando
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="bg-primary/40 inline-block size-2.5 rounded-sm" /> bajando
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="bg-muted inline-block size-2.5 rounded-sm border" /> pendiente
+        </span>
+        <span>Solo se aceptan conexiones cifradas. Cada parte se comprueba antes de darla por buena.</span>
+      </div>
     </div>
   )
 }
@@ -95,14 +138,20 @@ function DownloadRow({ d }: { d: DownloadInfo }) {
     <TableRow>
       <TableCell className="max-w-[26rem] pl-4">
         <div className="truncate font-medium" title={d.name}>
-          {d.name}
+          {d.fileName ?? d.name}
         </div>
-        <div className="text-muted-foreground font-mono text-[11px]">{d.hash}</div>
+        {d.error ? (
+          <div className="text-destructive flex items-center gap-1 truncate text-xs" title={d.error}>
+            <AlertTriangle className="size-3" /> {d.error}
+          </div>
+        ) : (
+          <div className="text-muted-foreground font-mono text-[11px]">{d.hash}</div>
+        )}
       </TableCell>
       <TableCell className="tabular text-right">{formatBytes(d.size)}</TableCell>
       <TableCell>
         <div className="flex items-center gap-2">
-          <Progress value={pct} className="h-1.5" />
+          <PartsBar d={d} />
           <span className="tabular text-muted-foreground w-12 text-right text-xs">
             {pct.toFixed(1)}%
           </span>
@@ -110,7 +159,16 @@ function DownloadRow({ d }: { d: DownloadInfo }) {
       </TableCell>
       <TableCell className="tabular text-right">{formatSpeed(d.speed)}</TableCell>
       <TableCell>
-        <SourcesBar sources={d.sources} />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <div>
+              <SourcesBar sources={d.sources} />
+            </div>
+          </TooltipTrigger>
+          <TooltipContent>
+            {d.activeSources} conectadas · {d.queuedSources} en cola · {d.sources} conocidas
+          </TooltipContent>
+        </Tooltip>
       </TableCell>
       <TableCell>
         <Badge variant={st.variant}>{st.label}</Badge>
@@ -121,7 +179,7 @@ function DownloadRow({ d }: { d: DownloadInfo }) {
             <Button size="icon-sm" variant="ghost" onClick={() => resume.mutate()} aria-label="Reanudar">
               <Play />
             </Button>
-          ) : d.state === 'queued' ? (
+          ) : d.state === 'queued' || d.state === 'downloading' || d.state === 'error' ? (
             <Button size="icon-sm" variant="ghost" onClick={() => pause.mutate()} aria-label="Pausar">
               <Pause />
             </Button>

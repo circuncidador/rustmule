@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { FileUp, MessageSquare, Plug, Plus, Server, Trash2 } from 'lucide-react'
+import { FileUp, Lock, MessageSquare, Plug, Plus, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState, PageHeader } from '@/components/page'
@@ -99,6 +99,7 @@ export function ServersPage() {
                 <TableHead className="text-right">Usuarios</TableHead>
                 <TableHead className="text-right">Archivos</TableHead>
                 <TableHead className="text-right">Fallos</TableHead>
+                <TableHead>Cifrado</TableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
             </TableHeader>
@@ -170,6 +171,17 @@ function ServerRow({
       <TableCell className="tabular text-right">{formatNumber(s.files)}</TableCell>
       <TableCell className="tabular text-right">
         {s.failures > 0 ? <span className="text-destructive">{s.failures}</span> : '0'}
+      </TableCell>
+      <TableCell>
+        {s.obfuscationPort ? (
+          <span className="text-success inline-flex items-center gap-1 text-xs" title="Puerto ofuscado conocido">
+            <Lock className="size-3.5" /> {s.obfuscationPort}
+          </span>
+        ) : (
+          <span className="text-muted-foreground text-xs" title="Se averigua por UDP al conectar">
+            por averiguar
+          </span>
+        )}
       </TableCell>
       <TableCell className="pr-4">
         <div className="flex justify-end gap-1">

@@ -7,7 +7,9 @@
 //! Covered so far:
 //! - packet framing, including zlib-packed packets ([`codec`])
 //! - old-style and compact tags ([`tag`])
-//! - client ⇄ server messages ([`server`])
+//! - client ⇄ server messages ([`server`]) and the client ⇄ client download
+//!   protocol ([`peer`])
+//! - eMule protocol obfuscation ([`obfuscation`])
 //! - the eD2k MD4 file hash ([`hash`])
 //! - `ed2k://` links ([`link`]) and `server.met` files ([`server_met`])
 #![warn(missing_docs)]
@@ -16,6 +18,7 @@ pub mod codec;
 pub mod error;
 pub mod hash;
 pub mod link;
+pub mod obfuscation;
 pub mod opcodes;
 pub mod peer;
 pub mod server;

@@ -1,6 +1,9 @@
 import { AppShell } from '@/components/app-shell'
 import { usePage } from '@/lib/router'
+import { LogsPage } from '@/pages/logs'
 import { SearchPage } from '@/pages/search'
+import { SecurityPage } from '@/pages/security'
+import { SettingsPage } from '@/pages/settings'
 import { ServersPage } from '@/pages/servers'
 import { SharedPage } from '@/pages/shared'
 import { TransfersPage } from '@/pages/transfers'
@@ -14,6 +17,9 @@ export default function App() {
       {page === 'buscar' && <SearchPage />}
       {page === 'transferencias' && <TransfersPage />}
       {page === 'compartidos' && <SharedPage />}
+      {page === 'seguridad' && <SecurityPage />}
+      {page === 'registro' && <LogsPage />}
+      {page === 'configuracion' && <SettingsPage />}
     </AppShell>
   )
 }

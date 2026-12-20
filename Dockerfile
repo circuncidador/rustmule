@@ -12,21 +12,22 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:bookworm-slim
 RUN useradd --uid 1000 --create-home mule \
- && mkdir -p /data/config /data/incoming /data/temp \
+ && mkdir -p /data/config /data/downloads/incoming /data/downloads/temp \
  && chown -R mule:mule /data
 COPY --from=build /usr/local/bin/rustmuled /usr/local/bin/rustmuled
 
 ENV RUSTMULE_API_ADDR=0.0.0.0:8080 \
     RUSTMULE_DATA_DIR=/data/config \
-    RUSTMULE_INCOMING_DIR=/data/incoming \
-    RUSTMULE_TEMP_DIR=/data/temp \
-    RUSTMULE_TCP_PORT=4662 \
-    RUSTMULE_UDP_PORT=4672 \
+    RUSTMULE_INCOMING_DIR=/data/downloads/incoming \
+    RUSTMULE_TEMP_DIR=/data/downloads/temp \
+    RUSTMULE_TCP_PORT=34423 \
+    RUSTMULE_UDP_PORT=42336 \
     RUST_LOG=info
 
 USER mule
 VOLUME ["/data"]
-# 8080: API (keep private) · 4662/tcp: peers (open it for HighID) · 4672/udp: reserved for Kad
-EXPOSE 8080 4662/tcp 4672/udp
+# 8080: API (keep private) · 34423/tcp: peers (with the VPN, the forwarded port
+# is used instead) · 42336/udp: reserved for Kad
+EXPOSE 8080 34423/tcp 42336/udp
 STOPSIGNAL SIGTERM
 CMD ["rustmuled"]

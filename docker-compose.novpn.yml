@@ -1,0 +1,51 @@
+# Variant WITHOUT a VPN: your real IP is visible to servers and peers.
+# Obfuscation and all other protections stay on.
+#
+#   docker compose -f docker-compose.novpn.yml up -d --build
+
+services:
+  backend:
+    build: .
+    image: rustmule-backend
+    restart: unless-stopped
+    environment:
+      # Nick, auto-connect, shared folders… are set from the Configuración page.
+      RUSTMULE_SERVERS: ${RUSTMULE_SERVERS:-}
+      RUSTMULE_OBFUSCATION: required
+      RUSTMULE_ROTATE_USERHASH: "true"
+      RUSTMULE_ANNOUNCE_SHARED: "false"
+      RUST_LOG: info
+    ports:
+      # Peer port: forward it on your router too, or you will get LowID.
+      - "34423:34423/tcp"
+      # Reserved for Kad / server UDP (not used yet).
+      - "42336:42336/udp"
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data/downloads:/data/downloads
+      - ./data/config:/data/config
+      # - D:/Musica:/shared/musica:ro   # then add /shared/musica in Configuración
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+
+  frontend:
+    build: ./frontend
+    image: rustmule-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      RUSTMULE_BACKEND: http://backend:8080
+    ports:
+      - "127.0.0.1:3000:8080"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

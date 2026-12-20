@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2, Plug, PlugZap, Unplug } from 'lucide-react'
+import { Loader2, Lock, LockOpen, Plug, PlugZap, Unplug } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -66,7 +66,12 @@ export function ConnectionControl() {
             : 'Tu puerto TCP es accesible desde fuera.'}
         </TooltipContent>
       </Tooltip>
-      <span className="hidden truncate text-sm font-medium sm:inline">
+      <span className="hidden items-center gap-1 truncate text-sm font-medium sm:inline-flex">
+        {c.obfuscated ? (
+          <Lock className="text-success size-3.5" aria-label="Conexión cifrada" />
+        ) : (
+          <LockOpen className="text-warning size-3.5" aria-label="Conexión sin cifrar" />
+        )}
         {c.serverName ?? c.serverId}
       </span>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => run(api.disconnect)}>

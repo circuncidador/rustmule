@@ -53,6 +53,8 @@ pub enum ConnectionStatus {
         users: u32,
         /// Files on the server.
         files: u32,
+        /// The server connection is obfuscated.
+        obfuscated: bool,
     },
 }
 
@@ -89,6 +91,9 @@ pub struct ServerInfo {
     /// Failed connection attempts in a row.
     #[serde(default)]
     pub failures: u32,
+    /// TCP port for obfuscated connections, when known.
+    #[serde(default)]
+    pub obfuscation_port: Option<u16>,
 }
 
 impl ServerInfo {
@@ -105,6 +110,7 @@ impl ServerInfo {
             users: None,
             files: None,
             failures: 0,
+            obfuscation_port: None,
         }
     }
 }
@@ -197,10 +203,14 @@ pub struct SearchEntry {
 pub enum DownloadState {
     /// Looking for sources and waiting for a slot.
     Queued,
+    /// Receiving data from at least one source.
+    Downloading,
     /// Stopped by the user.
     Paused,
     /// Finished and moved to incoming.
     Complete,
+    /// Stopped by an error (see `error`).
+    Error,
 }
 
 /// A file in the download queue.
@@ -223,6 +233,21 @@ pub struct DownloadInfo {
     /// Sources known (not persisted).
     #[serde(default, skip_deserializing)]
     pub sources: u32,
+    /// Sources that queued us (not persisted).
+    #[serde(default, skip_deserializing)]
+    pub queued_sources: u32,
+    /// Sources connected right now (not persisted).
+    #[serde(default, skip_deserializing)]
+    pub active_sources: u32,
+    /// One character per part: 0 missing, 1 partial, 2 downloaded, 3 verified.
+    #[serde(default, skip_deserializing)]
+    pub parts: String,
+    /// Name in incoming once complete.
+    #[serde(default)]
+    pub file_name: Option<String>,
+    /// Last error, if any.
+    #[serde(default)]
+    pub error: Option<String>,
     /// Unix time when added.
     pub added_at: u64,
     /// `ed2k://` link.
@@ -266,6 +291,66 @@ pub enum AddDownload {
     },
 }
 
+/// Security and privacy status.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityStatus {
+    /// Obfuscation policy.
+    pub obfuscation: crate::config::ObfuscationMode,
+    /// Required network interface and whether it is up.
+    pub tunnel: Option<TunnelStatus>,
+    /// Peer port in use.
+    pub tcp_port: u16,
+    /// Port read from the VPN's port file, if configured.
+    pub forwarded_port: Option<u16>,
+    /// A new user hash is generated on every start.
+    pub rotate_user_hash: bool,
+    /// Completed files are published to the server.
+    pub announce_shared: bool,
+    /// Ranges loaded from ipfilter.dat.
+    pub ipfilter_ranges: usize,
+    /// Active bans.
+    pub bans: Vec<crate::netguard::BanInfo>,
+    /// Counters.
+    pub counters: SecurityCounters,
+    /// Incoming folder (the only place finished files go).
+    pub incoming_dir: String,
+}
+
+/// Required interface status.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelStatus {
+    /// Interface name.
+    pub interface: String,
+    /// Present and not down.
+    pub up: bool,
+}
+
+/// Rejection and incident counters since start.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityCounters {
+    /// Non-public addresses refused.
+    pub rejected_not_public: u64,
+    /// Addresses blocked by ipfilter.
+    pub rejected_filtered: u64,
+    /// Banned addresses refused.
+    pub rejected_banned: u64,
+    /// Plain (unobfuscated) connections refused.
+    pub rejected_plain: u64,
+    /// Connections over the per-address limit.
+    pub rejected_limit: u64,
+    /// Failed obfuscation handshakes.
+    pub handshake_failures: u64,
+    /// Protocol violations by peers.
+    pub protocol_violations: u64,
+    /// Parts that failed their hash check.
+    pub corrupt_parts: u64,
+    /// Sources skipped because they cannot obfuscate.
+    pub skipped_plain_sources: u64,
+}
+
 /// Events pushed to front ends over the WebSocket.
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -291,6 +376,10 @@ pub enum Event {
     DownloadsChanged,
     /// Shared files changed.
     SharedChanged,
+    /// Security status changed (bans, tunnel, port).
+    SecurityChanged,
+    /// Settings were changed.
+    SettingsChanged,
     /// Log line worth showing in the UI.
     #[serde(rename_all = "camelCase")]
     Log {

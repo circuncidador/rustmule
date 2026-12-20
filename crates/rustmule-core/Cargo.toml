@@ -7,8 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes.workspace = true
+cap-std.workspace = true
 ed2k-proto = { workspace = true, features = ["serde"] }
 futures.workspace = true
+md4.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,8 +20,10 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
-bytes.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
