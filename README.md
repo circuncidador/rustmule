@@ -10,8 +10,57 @@
   <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="Rust 1.88+">
 </p>
 
-Cliente eD2k (la red de eMule) escrito en Rust, pensado para correr en Docker
-y manejarse desde una interfaz web hecha con React + shadcn/ui.
+<p align="center">
+  <b>Un cliente eD2k (la red de eMule) en Rust, con la privacidad por delante.</b><br>
+  Corre en Docker detrás de una VPN y se maneja desde el navegador.
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/transferencias.png" alt="Transferencias en rustmule" width="860">
+</p>
+
+## Sobre el proyecto
+
+rustmule nació como **un proyecto para empezar a jugar con la IA**: ver hasta
+dónde se puede llegar construyendo software real mano a mano con un asistente
+de programación. Casi todo el código lo ha escrito
+[Claude](https://www.anthropic.com/claude) (Anthropic) a partir de
+indicaciones, revisiones y pruebas de una persona, que ha decidido el diseño,
+las prioridades y qué se daba por bueno.
+
+El resultado no es una demo: se conecta a la red eD2k real, busca y descarga,
+se ha probado contra aMule y tiene una batería de tests, incluidos tests de
+extremo a extremo con la ofuscación del protocolo. Aun así, es un proyecto
+personal y experimental. Úsalo con criterio y, si ves algo raro, abre un issue.
+
+La idea de fondo es recuperar la experiencia de eMule con lo que hoy se espera
+de una herramienta así:
+
+- **Que no se pueda rastrear lo que haces.** Todo el tráfico va por una VPN con
+  *kill switch* y siempre ofuscado; las búsquedas globales viajan cifradas.
+- **Que no pueda tocar nada fuera de su sitio.** Las descargas quedan
+  confinadas a su carpeta y se verifica cada parte antes de darla por buena.
+- **Que se maneje desde cualquier navegador**, con una interfaz moderna.
+
+## Contenido
+
+- [Características](#características)
+- [Capturas](#capturas)
+- [Seguridad](#seguridad)
+- [Requisitos](#requisitos)
+- [Arranque rápido con Docker (con VPN)](#arranque-rápido-con-docker-con-vpn)
+- [Actualizar, parar y desinstalar](#actualizar-parar-y-desinstalar)
+- [Desarrollo](#desarrollo)
+- [Configuración](#configuración)
+- [API](#api)
+- [Estructura](#estructura)
+- [Hoja de ruta](#hoja-de-ruta)
+- [Contribuir](#contribuir)
+- [Aviso legal](#aviso-legal)
+- [Agradecimientos](#agradecimientos)
+- [Licencia](#licencia)
+
+## Arquitectura
 
 ```
  navegador ──127.0.0.1:3000──▶ frontend (nginx sin privilegios)
@@ -24,9 +73,7 @@ y manejarse desde una interfaz web hecha con React + shadcn/ui.
                      └────────────────────────────────────┘     (siempre ofuscado)
 ```
 
-## Estado
-
-**Funciona:**
+## Características
 
 - Conexión a servidores eD2k **siempre ofuscada** (Diffie-Hellman + RC4, como
   eMule). El puerto ofuscado se averigua por UDP o se lee del `server.met`.
@@ -47,12 +94,25 @@ y manejarse desde una interfaz web hecha con React + shadcn/ui.
 - Registro de auditoría opcional con ventana en vivo, página de
   Configuración, borrado seguro de compartidos desde la web.
 
-**Todavía no:**
+**Todavía no** (ver [Hoja de ruta](#hoja-de-ruta)):
 
 - Subidas (siguiente entrega). Hasta entonces rustmule no anuncia ni sirve
   ningún fichero: solo descarga.
 - Kad, ficheros comprimidos en tránsito, créditos.
 - Login en la interfaz web: la web y la API solo escuchan en `127.0.0.1`.
+
+## Capturas
+
+| Buscar (local y global) | Seguridad |
+|---|---|
+| <img src="docs/screenshots/buscar.png" alt="Búsqueda" width="420"> | <img src="docs/screenshots/seguridad.png" alt="Panel de seguridad" width="420"> |
+
+| Transferencias | Registro de auditoría |
+|---|---|
+| <img src="docs/screenshots/transferencias.png" alt="Transferencias" width="420"> | <img src="docs/screenshots/registro.png" alt="Registro en vivo" width="420"> |
+
+Las capturas están hechas contra el servidor de pruebas incluido
+(`scripts/fake_server.py`) y un aMule local, no contra la red real.
 
 ## Seguridad
 
@@ -108,6 +168,25 @@ Además rustmule reduce lo que se puede saber de ti:
   rompa el protocolo.
 - Paquetes de 256 KiB como máximo y lectura de red con comprobación de límites
   en todos los campos.
+
+## Requisitos
+
+- **Docker** con Compose v2: Docker Desktop (Windows/macOS) o Docker Engine
+  (Linux, o dentro de WSL2).
+- **Git**, para clonar el repositorio.
+- Para el modo con VPN (recomendado): una cuenta de **ProtonVPN de pago**, que
+  es la que permite *port forwarding* y, con él, HighID.
+- Para el modo sin VPN: poder redirigir un puerto TCP del router a tu equipo.
+  Tu IP real será visible.
+- Unos 2 GB libres para compilar las imágenes la primera vez, más el espacio
+  de tus descargas.
+
+Clona el proyecto:
+
+```bash
+git clone https://github.com/circuncidador/rustmule.git
+cd rustmule
+```
 
 ## Arranque rápido con Docker (con VPN)
 
@@ -224,6 +303,24 @@ Está preparado pero apagado. Para activarlo:
 
 > En Linux, si `./data` lo crea Docker como root, el contenedor (uid 1000) no
 > podrá escribir: `mkdir -p data/config data/downloads && sudo chown -R 1000:1000 data`.
+
+## Actualizar, parar y desinstalar
+
+```bash
+# Actualizar a la última versión (tus datos en ./data no se tocan)
+git pull
+docker compose up -d --build            # o -f docker-compose.novpn.yml
+
+# Ver los logs
+docker compose logs -f backend
+
+# Parar
+docker compose down
+
+# Desinstalar: para, borra las imágenes y, si quieres, tus datos
+docker compose down --rmi local
+rm -rf data                              # ¡borra descargas y configuración!
+```
 
 ## Desarrollo
 
@@ -396,6 +493,49 @@ new-york). `components.json` está configurado, así que puedes añadir más con
    con límites, y créditos con identificación segura.
 2. **Red:** Kad 2.0 ofuscado.
 3. **Interfaz:** login, estadísticas y gráficas de velocidad, categorías.
+
+## Contribuir
+
+Las contribuciones son bienvenidas, también las hechas con ayuda de IA, que es
+como nació el proyecto.
+
+1. Abre un issue antes de cambios grandes, para hablarlo.
+2. Haz un fork y una rama para tu cambio.
+3. Antes de abrir el *pull request*, pasa las mismas comprobaciones que la CI:
+   ```bash
+   cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+   cd frontend && npx oxlint src && npm run build
+   ```
+4. Explica en el commit qué cambia y por qué. Si toca la seguridad (red,
+   disco, cifrado), dilo y añade un test que lo demuestre.
+
+Las vulnerabilidades no van en issues públicos: mira
+[SECURITY.md](SECURITY.md).
+
+## Aviso legal
+
+rustmule es una herramienta para la red eD2k, igual que eMule o aMule. Úsala
+para compartir y descargar contenido que tengas derecho a compartir y
+descargar, y respeta las leyes de tu país. Una VPN protege tu privacidad, pero
+no convierte en legal lo que no lo es.
+
+Este proyecto no está afiliado a eMule, aMule, ProtonVPN ni Anthropic. Se
+entrega tal cual, sin garantías (ver la licencia).
+
+## Agradecimientos
+
+- **eMule** y **aMule**, por más de veinte años manteniendo viva la red eD2k.
+  El código de aMule ha servido de referencia para entender el protocolo.
+- [gluetun](https://github.com/qdm12/gluetun), la VPN con *kill switch* que
+  protege el contenedor.
+- [shadcn/ui](https://ui.shadcn.com), [Tailwind CSS](https://tailwindcss.com)
+  y [TanStack Query](https://tanstack.com/query) en la interfaz;
+  [tokio](https://tokio.rs), [axum](https://github.com/tokio-rs/axum) y
+  [cap-std](https://github.com/bytecodealliance/cap-std) en el backend.
+- [rust-skills](https://github.com/leonardomso/rust-skills), las reglas de
+  estilo que sigue el código Rust.
+- [Claude](https://www.anthropic.com/claude), el asistente con el que se ha
+  escrito.
 
 ## Licencia
 
