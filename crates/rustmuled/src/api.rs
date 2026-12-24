@@ -56,6 +56,7 @@ pub(crate) fn router(
         .route("/downloads/{hash}/resume", post(resume_download))
         .route("/shared", get(shared))
         .route("/shared/rescan", post(rescan_shared))
+        .route("/shared/{hash}", delete(delete_shared))
         .route("/security", get(security))
         .route("/settings", get(settings).put(update_settings))
         .route("/security/bans/{ip}", delete(unban))
@@ -286,6 +287,11 @@ async fn shared(State(e): State<Engine>) -> Json<Vec<SharedFileInfo>> {
 async fn rescan_shared(State(e): State<Engine>) -> StatusCode {
     e.rescan_shared();
     StatusCode::ACCEPTED
+}
+
+async fn delete_shared(State(e): State<Engine>, Path(hash): Path<String>) -> ApiResult<StatusCode> {
+    e.delete_shared(parse_hash(&hash)?).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn settings(State(e): State<Engine>) -> Json<SettingsView> {

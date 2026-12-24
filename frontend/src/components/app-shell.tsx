@@ -2,6 +2,8 @@ import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowDownUp,
+  ArrowDown,
+  ArrowUp,
   FolderOpen,
   ScrollText,
   Moon,
@@ -23,7 +25,7 @@ import { ConnectionControl } from '@/components/connection-control'
 import { api } from '@/lib/api'
 import { securityLevel, useSecurity } from '@/lib/security'
 import { useLive } from '@/lib/events'
-import { formatNumber } from '@/lib/format'
+import { formatBytes, formatNumber } from '@/lib/format'
 import type { Page } from '@/lib/router'
 import { useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
@@ -191,17 +193,44 @@ function SecurityBadge({ onClick }: { onClick: () => void }) {
 function StatusLine() {
   const { status } = useLive()
   const c = status?.connection
-  if (!c || c.state === 'disconnected') return <span>Desconectado</span>
-  if (c.state === 'connecting') return <span>Conectando a {c.serverId}…</span>
+  const server =
+    !c || c.state === 'disconnected' ? (
+      <span>Desconectado</span>
+    ) : c.state === 'connecting' ? (
+      <span>Conectando a {c.serverId}…</span>
+    ) : (
+      <span className="truncate">
+        {c.serverName ?? c.serverId} · {formatNumber(c.users)} usuarios · {formatNumber(c.files)} archivos
+      </span>
+    )
   return (
     <>
-      <span>
-        {c.serverName ?? c.serverId} · {formatNumber(c.users)} usuarios ·{' '}
-        {formatNumber(c.files)} archivos
-      </span>
-      <span className="ml-auto">
-        {c.obfuscated ? 'Cifrado · ' : 'Sin cifrar · '}ID {c.clientId} ({c.lowId ? 'LowID' : 'HighID'})
+      {server}
+      <span className="ml-auto flex shrink-0 items-center gap-4">
+        <Speeds down={status?.downloadSpeed ?? 0} up={status?.uploadSpeed ?? 0} />
+        {c?.state === 'connected' ? (
+          <span>
+            {c.obfuscated ? 'Cifrado · ' : 'Sin cifrar · '}ID {c.clientId} ({c.lowId ? 'LowID' : 'HighID'})
+          </span>
+        ) : null}
       </span>
     </>
+  )
+}
+
+function rate(bps: number): string {
+  return bps > 0 ? `${formatBytes(bps)}/s` : '0 B/s'
+}
+
+function Speeds({ down, up }: { down: number; up: number }) {
+  return (
+    <span className="tabular flex items-center gap-3" aria-label="Velocidad de descarga y subida">
+      <span className={cn('flex items-center gap-1', down > 0 && 'text-foreground')} title="Descarga total">
+        <ArrowDown className="size-3.5" /> {rate(down)}
+      </span>
+      <span className={cn('flex items-center gap-1', up > 0 && 'text-foreground')} title="Subida total">
+        <ArrowUp className="size-3.5" /> {rate(up)}
+      </span>
+    </span>
   )
 }

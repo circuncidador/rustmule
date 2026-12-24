@@ -23,6 +23,10 @@ pub struct Status {
     pub hashing: Option<HashingProgress>,
     /// Peer TCP port.
     pub tcp_port: u16,
+    /// Total download speed, bytes per second.
+    pub download_speed: u64,
+    /// Total upload speed, bytes per second.
+    pub upload_speed: u64,
 }
 
 /// Server connection state.

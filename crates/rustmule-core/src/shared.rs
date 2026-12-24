@@ -175,3 +175,102 @@ fn display_name(path: &Path) -> String {
         |n| n.to_string_lossy().into_owned(),
     )
 }
+
+/// Why a shared file could not be deleted.
+#[derive(Debug)]
+pub(crate) enum DeleteError {
+    /// The path is not a regular file inside a shared folder.
+    Outside,
+    /// The folder is mounted read-only.
+    ReadOnly,
+    /// Any other file-system error.
+    Io(io::Error),
+}
+
+/// Deletes one shared file from disk.
+///
+/// The path must come from our own scan, never from a request, and is
+/// still checked: it has to lie under one of `roots`, be reached without
+/// `..` or symlinks (the removal goes through a capability handle on the
+/// root, which cannot step outside it), and be a regular file.
+pub(crate) fn delete_blocking(roots: &[PathBuf], path: &Path) -> Result<(), DeleteError> {
+    use std::path::Component;
+
+    let (root, rel) = roots
+        .iter()
+        .find_map(|r| path.strip_prefix(r).ok().map(|rel| (r, rel)))
+        .ok_or(DeleteError::Outside)?;
+    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(DeleteError::Outside);
+    }
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())
+        .map_err(DeleteError::Io)?;
+    let meta = dir.symlink_metadata(rel).map_err(DeleteError::Io)?;
+    if !meta.is_file() {
+        return Err(DeleteError::Outside);
+    }
+    dir.remove_file(rel).map_err(|e| {
+        // EROFS: a folder mounted with `:ro` in docker-compose.
+        if e.raw_os_error() == Some(30) {
+            DeleteError::ReadOnly
+        } else {
+            DeleteError::Io(e)
+        }
+    })
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rustmule-del-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn deletes_only_regular_files_inside_a_root() {
+        let root = tmp("root");
+        let outside = tmp("outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.epub"), b"x").unwrap();
+        std::fs::write(outside.join("victim"), b"keep").unwrap();
+        let roots = vec![root.clone()];
+
+        delete_blocking(&roots, &root.join("sub/a.epub")).unwrap();
+        assert!(!root.join("sub/a.epub").exists());
+
+        // Outside every root, through `..`, or a folder: refused.
+        assert!(matches!(
+            delete_blocking(&roots, &outside.join("victim")),
+            Err(DeleteError::Outside)
+        ));
+        let sneaky = root
+            .join("sub/../../")
+            .join(outside.file_name().unwrap())
+            .join("victim");
+        assert!(matches!(
+            delete_blocking(&roots, &sneaky),
+            Err(DeleteError::Outside)
+        ));
+        assert!(matches!(
+            delete_blocking(&roots, &root.join("sub")),
+            Err(DeleteError::Outside)
+        ));
+
+        // A symlink inside the root pointing out: cap-std will not follow it.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+            assert!(delete_blocking(&roots, &root.join("link/victim")).is_err());
+        }
+        assert!(
+            outside.join("victim").exists(),
+            "nothing outside was touched"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+}

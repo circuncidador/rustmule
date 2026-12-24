@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDownUp, Copy, MoreHorizontal, Pause, Play, Trash2 } from 'lucide-react'
 
-import { EmptyState, PageHeader, SourcesBar } from '@/components/page'
+import { EmptyState, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -69,6 +69,7 @@ export function TransfersPage() {
   const totalSize = list.reduce((s, d) => s + d.size, 0)
   const totalDone = list.reduce((s, d) => s + d.transferred, 0)
   const speed = list.reduce((s, d) => s + d.speed, 0)
+  const connected = list.reduce((n, d) => n + d.activeSources, 0)
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -76,7 +77,7 @@ export function TransfersPage() {
         title="Transferencias"
         description={
           list.length > 0
-            ? `${list.length} archivos · ${formatBytes(totalDone)} de ${formatBytes(totalSize)} · ${formatSpeed(speed)}`
+            ? `${list.length} archivos · ${formatBytes(totalDone)} de ${formatBytes(totalSize)} · ${formatSpeed(speed)} · ${connected} ${connected === 1 ? 'fuente conectada' : 'fuentes conectadas'}`
             : 'Cola de descargas.'
         }
       />
@@ -94,7 +95,7 @@ export function TransfersPage() {
                 <TableHead className="text-right">Tamaño</TableHead>
                 <TableHead className="w-56">Progreso</TableHead>
                 <TableHead className="text-right">Velocidad</TableHead>
-                <TableHead>Fuentes</TableHead>
+                <TableHead title="Conectadas / conocidas">Fuentes</TableHead>
                 <TableHead>Estado</TableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
@@ -161,12 +162,18 @@ function DownloadRow({ d }: { d: DownloadInfo }) {
       <TableCell>
         <Tooltip>
           <TooltipTrigger asChild>
-            <div>
-              <SourcesBar sources={d.sources} />
+            <div className="tabular flex items-baseline gap-1 text-sm whitespace-nowrap">
+              <span className={cn('font-medium', d.activeSources > 0 ? 'text-success' : 'text-muted-foreground')}>
+                {d.activeSources}
+              </span>
+              <span className="text-muted-foreground">/ {d.sources}</span>
+              {d.queuedSources > 0 ? (
+                <span className="text-muted-foreground text-xs">· {d.queuedSources} en cola</span>
+              ) : null}
             </div>
           </TooltipTrigger>
           <TooltipContent>
-            {d.activeSources} conectadas · {d.queuedSources} en cola · {d.sources} conocidas
+            {d.activeSources} conectadas ahora · {d.queuedSources} te tienen en su cola · {d.sources} conocidas
           </TooltipContent>
         </Tooltip>
       </TableCell>

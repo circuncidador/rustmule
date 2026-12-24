@@ -382,6 +382,8 @@ impl Engine {
     /// Current status.
     #[must_use]
     pub fn status(&self) -> Status {
+        // Live speeds come from the download manager, not the saved list.
+        let download_speed = self.downloads().iter().map(|d| d.speed).sum();
         let st = self.state();
         Status {
             nickname: self.config().nickname,
@@ -391,6 +393,9 @@ impl Engine {
             downloads: st.downloads.len(),
             hashing: st.hashing.clone(),
             tcp_port: self.tcp_port(),
+            download_speed,
+            // No uploads yet.
+            upload_speed: 0,
         }
     }
 
@@ -1353,6 +1358,8 @@ impl Engine {
             if live != last_live {
                 last_live = live;
                 self.emit(Event::DownloadsChanged);
+                // Carries the total speed shown in the status bar.
+                self.emit_status();
             }
         }
     }
@@ -1609,6 +1616,53 @@ impl Engine {
     #[must_use]
     pub fn shared(&self) -> Vec<SharedFileInfo> {
         self.state().shared.clone()
+    }
+
+    /// Deletes a shared file from disk, by hash, and rescans.
+    ///
+    /// Only files our own scan found, inside the incoming folder or a shared
+    /// folder, can be deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::NotFound`] for an unknown hash,
+    /// [`EngineError::InvalidInput`] when the file cannot be deleted (read-only
+    /// folder, not a regular file), [`EngineError::Io`] otherwise.
+    pub async fn delete_shared(&self, hash: FileHash) -> Result<()> {
+        let file = self
+            .state()
+            .shared
+            .iter()
+            .find(|f| f.hash == hash)
+            .cloned()
+            .ok_or_else(|| EngineError::NotFound("shared file".into()))?;
+        let cfg = self.config();
+        let mut roots = vec![cfg.incoming_dir.clone()];
+        roots.extend(cfg.shared_dirs.iter().cloned());
+        let path = std::path::PathBuf::from(&file.path);
+        let result = tokio::task::spawn_blocking(move || shared::delete_blocking(&roots, &path))
+            .await
+            .map_err(|_| EngineError::InvalidInput("delete was interrupted".into()))?;
+        match result {
+            Ok(()) => {
+                tracing::info!(file = %file.name, hash = %hash, "deleted shared file from disk");
+                self.state().shared.retain(|f| f.hash != hash);
+                self.emit(Event::SharedChanged);
+                self.emit_status();
+                self.rescan_shared();
+                Ok(())
+            }
+            Err(shared::DeleteError::ReadOnly) => Err(EngineError::InvalidInput(
+                "the folder is mounted read-only; remove the file from the host or mount it without :ro".into(),
+            )),
+            Err(shared::DeleteError::Outside) => Err(EngineError::InvalidInput(
+                "only regular files inside the shared folders can be deleted".into(),
+            )),
+            Err(shared::DeleteError::Io(e)) => {
+                tracing::warn!(file = %file.name, error = %e, "could not delete shared file");
+                Err(EngineError::Io(e))
+            }
+        }
     }
 
     /// Rescans shared folders in the background. Does nothing if a scan is

@@ -28,6 +28,10 @@ export interface Status {
   downloads: number
   hashing: HashingProgress | null
   tcpPort: number
+  /** Bytes per second, all downloads together. */
+  downloadSpeed: number
+  /** Bytes per second, all uploads together. */
+  uploadSpeed: number
 }
 
 export interface ServerInfo {
@@ -274,6 +278,7 @@ export const api = {
 
   shared: () => request<SharedFileInfo[]>('GET', '/shared'),
   rescanShared: () => request<void>('POST', '/shared/rescan'),
+  deleteShared: (hash: string) => request<void>('DELETE', `/shared/${enc(hash)}`),
 
   security: () => request<SecurityStatus>('GET', '/security'),
   settings: () => request<SettingsView>('GET', '/settings'),
