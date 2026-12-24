@@ -101,6 +101,25 @@ impl Rc4 {
         rc4
     }
 
+    /// Builds a keystream without the 1024-byte discard, as eMule does for
+    /// obfuscated UDP with servers.
+    #[must_use]
+    pub fn new_without_discard(key: &[u8; 16]) -> Self {
+        let mut s = [0u8; 256];
+        for (i, v) in s.iter_mut().enumerate() {
+            #[expect(clippy::cast_possible_truncation, reason = "i < 256")]
+            {
+                *v = i as u8;
+            }
+        }
+        let mut j: u8 = 0;
+        for i in 0..256 {
+            j = j.wrapping_add(s[i]).wrapping_add(key[i % key.len()]);
+            s.swap(i, usize::from(j));
+        }
+        Self { s, i: 0, j: 0 }
+    }
+
     /// XORs the keystream into `data` in place (encrypt and decrypt are the
     /// same operation).
     pub fn apply(&mut self, data: &mut [u8]) {
@@ -365,6 +384,95 @@ impl DhServer {
     }
 }
 
+// -- obfuscated UDP with servers --------------------------------------------
+
+const UDP_SYNC_SERVER: u32 = 0x13EF_24D5;
+const UDP_CLIENT_TO_SERVER: u8 = 0x6B;
+const UDP_SERVER_TO_CLIENT: u8 = 0xA5;
+/// Marker, random key part (2), magic (4), padding length (1).
+const UDP_CRYPT_HEADER: usize = 8;
+
+fn server_udp_keystream(base_key: u32, direction: u8, random: [u8; 2]) -> Rc4 {
+    let mut key = [0u8; 7];
+    key[..4].copy_from_slice(&base_key.to_le_bytes());
+    key[4] = direction;
+    key[5..].copy_from_slice(&random);
+    Rc4::new_without_discard(&Md5::digest(key).into())
+}
+
+fn seal_server_udp(
+    base_key: u32,
+    direction: u8,
+    datagram: &[u8],
+    random: u16,
+    marker: u8,
+) -> Vec<u8> {
+    // The first byte must not look like a plain eDonkey packet.
+    let marker = if marker == 0xE3 { 0x01 } else { marker };
+    let random = random.to_le_bytes();
+    let mut rc4 = server_udp_keystream(base_key, direction, random);
+    let mut out = Vec::with_capacity(datagram.len() + UDP_CRYPT_HEADER);
+    out.push(marker);
+    out.extend_from_slice(&random);
+    out.extend_from_slice(&UDP_SYNC_SERVER.to_le_bytes());
+    out.push(0); // no padding, like eMule
+    out.extend_from_slice(datagram);
+    rc4.apply(&mut out[3..]);
+    out
+}
+
+/// Obfuscates a datagram (`E3 <opcode> <payload>`) for a server, with the
+/// UDP key from its status reply. `random` and `marker` should come from a
+/// random source.
+#[must_use]
+pub fn encrypt_server_udp(base_key: u32, datagram: &[u8], random: u16, marker: u8) -> Vec<u8> {
+    seal_server_udp(base_key, UDP_CLIENT_TO_SERVER, datagram, random, marker)
+}
+
+/// Undoes a server's UDP obfuscation. Returns the plain datagram, or `None`
+/// when `buf` is not obfuscated with this key.
+#[must_use]
+pub fn decrypt_server_udp(base_key: u32, buf: &[u8]) -> Option<Vec<u8>> {
+    open_server_udp(base_key, UDP_SERVER_TO_CLIENT, buf)
+}
+
+fn open_server_udp(base_key: u32, direction: u8, buf: &[u8]) -> Option<Vec<u8>> {
+    if buf.len() <= UDP_CRYPT_HEADER || buf[0] == 0xE3 || base_key == 0 {
+        return None;
+    }
+    let mut rc4 = server_udp_keystream(base_key, direction, [buf[1], buf[2]]);
+    let mut rest = buf[3..].to_vec();
+    rc4.apply(&mut rest);
+    let magic = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
+    if magic != UDP_SYNC_SERVER {
+        return None;
+    }
+    let pad = usize::from(rest[4] & 15);
+    let body = rest.get(5 + pad..)?;
+    (!body.is_empty()).then(|| body.to_vec())
+}
+
+/// The server's side of obfuscated UDP, for test servers and tools.
+pub mod server_role {
+    /// Decrypts a request a client obfuscated with `base_key`.
+    #[must_use]
+    pub fn decrypt_request(base_key: u32, buf: &[u8]) -> Option<Vec<u8>> {
+        super::open_server_udp(base_key, super::UDP_CLIENT_TO_SERVER, buf)
+    }
+
+    /// Obfuscates a reply to a client.
+    #[must_use]
+    pub fn encrypt_reply(base_key: u32, datagram: &[u8], random: u16, marker: u8) -> Vec<u8> {
+        super::seal_server_udp(
+            base_key,
+            super::UDP_SERVER_TO_CLIENT,
+            datagram,
+            random,
+            marker,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +561,24 @@ mod tests {
         assert!(DhClient::new([3; 16]).finish(&one).is_err());
         assert!(DhClient::new([3; 16]).finish(&[0; DH_BYTES]).is_err());
         assert!(DhClient::new([3; 16]).finish(&DH768_P).is_err());
+    }
+
+    #[test]
+    fn server_udp_round_trip_and_direction() {
+        let plain = [0xE3, 0x99, 1, 2, 3, 4, 5];
+        // What a server sends us decrypts with the same key…
+        let from_server = seal_server_udp(0xDEAD_BEEF, UDP_SERVER_TO_CLIENT, &plain, 0x1234, 7);
+        assert_eq!(
+            decrypt_server_udp(0xDEAD_BEEF, &from_server).as_deref(),
+            Some(&plain[..])
+        );
+        // …but not with another key, nor in the other direction.
+        assert_eq!(decrypt_server_udp(0xDEAD_BEE0, &from_server), None);
+        let to_server = encrypt_server_udp(0xDEAD_BEEF, &plain, 0x1234, 7);
+        assert_eq!(decrypt_server_udp(0xDEAD_BEEF, &to_server), None);
+        assert_ne!(to_server[0], 0xE3);
+        assert_eq!(&to_server[1..3], &[0x34, 0x12]);
+        // A plain eDonkey datagram is passed over.
+        assert_eq!(decrypt_server_udp(0xDEAD_BEEF, &plain), None);
     }
 }

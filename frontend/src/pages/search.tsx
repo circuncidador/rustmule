@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import {
   Select,
   SelectContent,
@@ -52,7 +53,7 @@ export function SearchPage() {
     <div className="space-y-6 p-4 md:p-6">
       <PageHeader
         title="Buscar"
-        description="Busca en el servidor eD2k al que estás conectado."
+        description="Busca en el servidor al que estás conectado y, con «Global», en el resto de tu lista."
       />
       <SearchForm disabled={!connected} />
       <LinkForm />
@@ -106,6 +107,7 @@ function SearchForm({ disabled }: { disabled: boolean }) {
   const [minMb, setMinMb] = useState('')
   const [maxMb, setMaxMb] = useState('')
   const [ext, setExt] = useState('')
+  const [global, setGlobal] = useState(true)
 
   const search = useMutation({
     mutationFn: () =>
@@ -115,6 +117,7 @@ function SearchForm({ disabled }: { disabled: boolean }) {
         minSize: minMb ? Math.round(Number(minMb) * MB) : null,
         maxSize: maxMb ? Math.round(Number(maxMb) * MB) : null,
         extension: ext.trim() || null,
+        global,
       }),
     onSuccess: ({ id }) => tabs.add({ id, text: text.trim() }),
     onError: toastError,
@@ -143,7 +146,7 @@ function SearchForm({ disabled }: { disabled: boolean }) {
           Buscar
         </Button>
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <div className="grid gap-1.5">
           <Label className="text-muted-foreground text-xs">Tipo</Label>
           <Select value={type} onValueChange={(v) => setType(v as FileType | 'any')} disabled={disabled}>
@@ -188,6 +191,18 @@ function SearchForm({ disabled }: { disabled: boolean }) {
             onChange={(e) => setExt(e.target.value)}
             disabled={disabled}
           />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="search-global" className="text-muted-foreground text-xs">
+            Global
+          </Label>
+          <div
+            className="flex h-8 items-center gap-2"
+            title="Pregunta también, cifrado, al resto de servidores de tu lista, como la búsqueda global de eMule"
+          >
+            <Switch id="search-global" checked={global} onCheckedChange={setGlobal} disabled={disabled} />
+            <span className="text-muted-foreground text-xs">{global ? 'Todos los servidores' : 'Solo el actual'}</span>
+          </div>
         </div>
       </div>
     </form>
@@ -317,12 +332,26 @@ function SearchResults({ id }: { id: number }) {
           {running ? (
             <span className="text-muted-foreground inline-flex items-center gap-2">
               <Loader2 className="size-4 animate-spin" /> Buscando…
+              {total ? <span className="tabular">{total} resultados</span> : null}
             </span>
           ) : (
             <span>
               <span className="tabular font-medium">{total}</span> resultados
             </span>
           )}
+          {search.data && (search.data.globalServers > 0 || search.data.globalSkipped > 0) ? (
+            <span
+              className="text-muted-foreground ml-3 text-xs"
+              title={
+                search.data.globalSkipped
+                  ? 'Los servidores sin UDP cifrado se omiten: la búsqueda iría en claro'
+                  : undefined
+              }
+            >
+              Global: {search.data.globalServers} {search.data.globalServers === 1 ? 'servidor' : 'servidores'}
+              {search.data.globalSkipped ? ` · ${search.data.globalSkipped} omitidos sin cifrado` : ''}
+            </span>
+          ) : null}
         </div>
         <Input
           value={filter}

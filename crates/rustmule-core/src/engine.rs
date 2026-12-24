@@ -28,6 +28,8 @@ const MAX_SERVER_MESSAGES: usize = 200;
 const MAX_SEARCHES: usize = 20;
 const MAX_SERVERS: usize = 500;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Results kept per search (local and global together).
+const MAX_SEARCH_RESULTS: usize = 5000;
 const RECONNECT_DELAY: Duration = Duration::from_secs(30);
 /// eD2k servers penalise clients that ask for sources too often.
 const SOURCE_REQUERY_INTERVAL: Duration = Duration::from_secs(20 * 60);
@@ -82,6 +84,8 @@ struct State {
     search_order: VecDeque<u32>,
     next_search_id: u32,
     active_search: Option<u32>,
+    /// Server status replies (UDP flags and key), by server address.
+    udp_status: HashMap<SocketAddrV4, crate::global_search::CachedStatus>,
     downloads: Vec<DownloadInfo>,
     shared: Vec<SharedFileInfo>,
     hashing: Option<HashingProgress>,
@@ -846,7 +850,15 @@ impl Engine {
             max_size: req.max_size,
             extension: req.extension,
         };
-        self.send_now(ClientToServer::Search(query))?;
+        // The connected server first; without one, a global search still
+        // works on its own.
+        let local = self.send_now(ClientToServer::Search(query.clone()));
+        let global = req.global && !self.global_search_targets(1).is_empty();
+        if let Err(e) = local
+            && !global
+        {
+            return Err(e);
+        }
 
         let id = {
             let mut st = self.state();
@@ -860,6 +872,9 @@ impl Engine {
                     state: SearchState::Running,
                     more_available: false,
                     results: Vec::new(),
+                    global_servers: 0,
+                    global_skipped: 0,
+                    global_running: global,
                 },
             );
             st.search_order.push_back(id);
@@ -877,7 +892,98 @@ impl Engine {
             state: SearchState::Running,
         });
         self.spawn_search_timeout(id);
+        if global {
+            tokio::spawn(crate::global_search::run(self.clone(), id, query));
+        }
         Ok(id)
+    }
+
+    /// Servers for a global search: the list without the connected one,
+    /// the most reliable and busiest first.
+    pub(crate) fn global_search_targets(&self, max: usize) -> Vec<(String, String, u16)> {
+        let st = self.state();
+        let current = match &st.connection {
+            ConnectionStatus::Connected { server_id, .. } => Some(server_id.clone()),
+            _ => None,
+        };
+        let mut list: Vec<&ServerInfo> = st
+            .servers
+            .iter()
+            .filter(|s| current.as_deref() != Some(s.id.as_str()))
+            .collect();
+        list.sort_by_key(|s| (s.failures.min(3), std::cmp::Reverse(s.users.unwrap_or(0))));
+        list.into_iter()
+            .take(max)
+            .map(|s| {
+                (
+                    s.name.clone().unwrap_or_else(|| s.id.clone()),
+                    s.host.clone(),
+                    s.port,
+                )
+            })
+            .collect()
+    }
+
+    /// A server's UDP status (flags, UDP key), cached for a while.
+    pub(crate) async fn server_udp_status(
+        &self,
+        addr: SocketAddrV4,
+    ) -> Option<ed2k_proto::server::ServerUdpStatus> {
+        if let Some((status, at)) = self.state().udp_status.get(&addr).copied()
+            && crate::global_search::status_is_fresh(at)
+        {
+            return Some(status);
+        }
+        let status = crate::server_conn::udp_status(*addr.ip(), addr.port()).await?;
+        let mut st = self.state();
+        if st.udp_status.len() > 1000 {
+            st.udp_status
+                .retain(|_, (_, at)| crate::global_search::status_is_fresh(*at));
+        }
+        st.udp_status
+            .insert(addr, (status, std::time::Instant::now()));
+        Some(status)
+    }
+
+    pub(crate) fn on_global_results(&self, id: u32, results: Vec<SearchResult>) {
+        let count = {
+            let mut st = self.state();
+            let Some(search) = st.searches.get_mut(&id) else {
+                return;
+            };
+            merge_results(search, results);
+            search.results.len()
+        };
+        self.emit(Event::SearchUpdated {
+            id,
+            result_count: count,
+            state: SearchState::Running,
+        });
+    }
+
+    pub(crate) fn on_global_progress(&self, id: u32, asked: u32, skipped: u32) {
+        let mut st = self.state();
+        if let Some(search) = st.searches.get_mut(&id) {
+            search.global_servers = asked;
+            search.global_skipped = skipped;
+        }
+    }
+
+    pub(crate) fn on_global_done(&self, id: u32) {
+        let update = {
+            let mut st = self.state();
+            let Some(search) = st.searches.get_mut(&id) else {
+                return;
+            };
+            search.global_running = false;
+            search.state = SearchState::Finished;
+            (search.results.len(), search.state)
+        };
+        self.emit(Event::SearchUpdated {
+            id,
+            result_count: update.0,
+            state: update.1,
+        });
     }
 
     /// Asks the server for the next page of the given search.
@@ -958,45 +1064,18 @@ impl Engine {
             let Some(search) = st.searches.get_mut(&id) else {
                 return;
             };
-            for r in results {
-                let (Some(name), Some(size)) = (r.name, r.size) else {
-                    continue;
-                };
-                let sources = r.sources.unwrap_or(0);
-                if let Some(existing) = search.results.iter_mut().find(|e| e.hash == r.hash) {
-                    existing.sources = existing.sources.max(sources);
-                    continue;
-                }
-                let link = Ed2kLink::File {
-                    name: name.clone(),
-                    size,
-                    hash: r.hash,
-                }
-                .to_string();
-                search.results.push(SearchEntry {
-                    hash: r.hash,
-                    name,
-                    size,
-                    file_type: r.file_type,
-                    sources,
-                    complete_sources: r.complete_sources.unwrap_or(0),
-                    artist: r.artist,
-                    length_secs: r.length_secs,
-                    bitrate: r.bitrate,
-                    codec: r.codec,
-                    link,
-                    known: false,
-                });
+            merge_results(search, results);
+            // The global part may still be bringing results in.
+            if !search.global_running {
+                search.state = SearchState::Finished;
             }
-            search.results.sort_by_key(|r| std::cmp::Reverse(r.sources));
-            search.state = SearchState::Finished;
             search.more_available = more_available;
-            (id, search.results.len())
+            (id, search.results.len(), search.state)
         };
         self.emit(Event::SearchUpdated {
             id: update.0,
             result_count: update.1,
-            state: SearchState::Finished,
+            state: update.2,
         });
     }
 
@@ -1611,6 +1690,44 @@ fn offer_list(shared: &[SharedFileInfo]) -> Vec<OfferedFile> {
         .collect()
 }
 
+/// Adds results to a search, deduplicated by hash, most sources first.
+fn merge_results(search: &mut SearchInfo, results: Vec<SearchResult>) {
+    for r in results {
+        let (Some(name), Some(size)) = (r.name, r.size) else {
+            continue;
+        };
+        let sources = r.sources.unwrap_or(0);
+        if let Some(existing) = search.results.iter_mut().find(|e| e.hash == r.hash) {
+            existing.sources = existing.sources.max(sources);
+            continue;
+        }
+        if search.results.len() >= MAX_SEARCH_RESULTS {
+            continue;
+        }
+        let link = Ed2kLink::File {
+            name: name.clone(),
+            size,
+            hash: r.hash,
+        }
+        .to_string();
+        search.results.push(SearchEntry {
+            hash: r.hash,
+            name,
+            size,
+            file_type: r.file_type,
+            sources,
+            complete_sources: r.complete_sources.unwrap_or(0),
+            artist: r.artist,
+            length_secs: r.length_secs,
+            bitrate: r.bitrate,
+            codec: r.codec,
+            link,
+            known: false,
+        });
+    }
+    search.results.sort_by_key(|r| std::cmp::Reverse(r.sources));
+}
+
 fn known_hashes(st: &State) -> HashSet<FileHash> {
     st.downloads
         .iter()
@@ -1707,6 +1824,7 @@ mod tests {
                 min_size: None,
                 max_size: None,
                 extension: None,
+                global: false,
             })
             .unwrap_err();
         assert!(matches!(err, EngineError::NotConnected));

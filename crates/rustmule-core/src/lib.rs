@@ -10,6 +10,7 @@ mod crypt_stream;
 mod downloads;
 mod engine;
 mod error;
+mod global_search;
 mod listener;
 pub mod model;
 mod netguard;

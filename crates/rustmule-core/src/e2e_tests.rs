@@ -501,6 +501,7 @@ async fn obfuscated_login_and_search() {
             min_size: None,
             max_size: None,
             extension: None,
+            global: false,
         })
         .unwrap();
     assert_eq!(next(&mut conn).await.opcode, cs::SEARCH_REQUEST);
@@ -545,5 +546,172 @@ async fn obfuscated_login_and_search() {
         |e| matches!(e, Event::Status(s) if matches!(s.connection, ConnectionStatus::Disconnected)),
     )
     .await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Status reply advertising `udp_flags`, an obfuscated UDP port and a key.
+fn status_reply(challenge: &[u8], udp_flags: u32, udp_obfu_port: u16, udp_key: u32) -> Vec<u8> {
+    let mut r = vec![0xE3, 0x97];
+    r.extend_from_slice(challenge);
+    // users, files, max users, soft, hard, UDP flags, low-ID users
+    for v in [10u32, 20, 1000, 0, 0, udp_flags, 0] {
+        r.extend_from_slice(&v.to_le_bytes());
+    }
+    r.extend_from_slice(&udp_obfu_port.to_le_bytes());
+    r.extend_from_slice(&0u16.to_le_bytes());
+    r.extend_from_slice(&udp_key.to_le_bytes());
+    r
+}
+
+fn global_result(hash: u8, name: &str) -> Vec<u8> {
+    let mut b = BytesMut::new();
+    b.put_slice(&[0xE3, 0x99]);
+    b.put_slice(&[hash; 16]);
+    b.put_u32_le(0);
+    b.put_u16_le(0);
+    tag::encode_list(
+        &[
+            Tag::id(ft::FILENAME, TagValue::Str(name.into())),
+            Tag::id(ft::FILESIZE, TagValue::U32(5_684_479)),
+            Tag::id(ft::SOURCES, TagValue::U32(3)),
+        ],
+        &mut b,
+    );
+    b.to_vec()
+}
+
+/// Ports `p` with `p + 4` and `p + 12` free for UDP.
+async fn udp_port_pair() -> (u16, UdpSocket, UdpSocket) {
+    loop {
+        let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let base = probe.local_addr().unwrap().port().saturating_sub(4);
+        drop(probe);
+        if !(1024..=60_000).contains(&base) {
+            continue;
+        }
+        if let (Ok(a), Ok(b)) = (
+            UdpSocket::bind(("127.0.0.1", base + 4)).await,
+            UdpSocket::bind(("127.0.0.1", base + 12)).await,
+        ) {
+            return (base, a, b);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_search_is_obfuscated_and_skips_servers_without_udp_crypto() {
+    use ed2k_proto::obfuscation::server_role;
+    use ed2k_proto::opcodes::srv_flag;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const KEY: u32 = 0xC0FF_EE11;
+    let dir = temp_dir("global");
+
+    // Server A: obfuscated UDP. Status on +4, encrypted searches on +12.
+    let (port_a, status_a, crypt_a) = udp_port_pair().await;
+    let crypt_port = port_a + 12;
+    tokio::spawn(async move {
+        let mut buf = [0u8; 64];
+        while let Ok((n, from)) = status_a.recv_from(&mut buf).await {
+            if n >= 6 && buf[1] == 0x96 {
+                let flags = srv_flag::UDP_EXT_GETFILES
+                    | srv_flag::UDP_LARGEFILES
+                    | srv_flag::UDP_OBFUSCATION;
+                let _ = status_a
+                    .send_to(&status_reply(&buf[2..6], flags, crypt_port, KEY), from)
+                    .await;
+            } else {
+                panic!("server A got a plain request on its open port");
+            }
+        }
+    });
+    let saw_words = Arc::new(AtomicBool::new(false));
+    let saw = saw_words.clone();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while let Ok((n, from)) = crypt_a.recv_from(&mut buf).await {
+            assert_ne!(buf[0], 0xE3, "search must not travel in clear");
+            let plain =
+                server_role::decrypt_request(KEY, &buf[..n]).expect("decrypts with the server key");
+            assert_eq!(&plain[..2], &[0xE3, 0x90]);
+            let text = String::from_utf8_lossy(&plain);
+            // Two keywords, not one "aliados peligrosos" string.
+            if text.contains("aliados")
+                && text.contains("peligrosos")
+                && !text.contains("aliados peligrosos")
+            {
+                saw.store(true, Ordering::SeqCst);
+            }
+            let mut reply =
+                global_result(0xD0, "La Senda de los Dragones 10) Aliados peligrosos.epub");
+            reply.extend_from_slice(&global_result(0xD1, "Aliados peligrosos (otra).epub"));
+            let _ = crypt_a
+                .send_to(&server_role::encrypt_reply(KEY, &reply, 0x4242, 9), from)
+                .await;
+        }
+    });
+
+    // Server B: no obfuscated UDP. Must never get the query.
+    let (port_b, plain_b, _unused) = udp_port_pair().await;
+    let leaked = Arc::new(AtomicBool::new(false));
+    let leak = leaked.clone();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while let Ok((n, from)) = plain_b.recv_from(&mut buf).await {
+            if n >= 6 && buf[1] == 0x96 {
+                let _ = plain_b
+                    .send_to(
+                        &status_reply(&buf[2..6], srv_flag::UDP_EXT_GETFILES, 0, 0),
+                        from,
+                    )
+                    .await;
+            } else {
+                leak.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let engine = Engine::start(config(&dir)).await.unwrap();
+    engine
+        .add_server("127.0.0.1", port_a, Some("A".into()))
+        .unwrap();
+    engine
+        .add_server("127.0.0.1", port_b, Some("B".into()))
+        .unwrap();
+    let mut events = engine.subscribe();
+
+    // Not connected to any server: the global search runs on its own.
+    let id = engine
+        .search(SearchRequest {
+            text: "aliados  peligrosos".into(),
+            file_type: None,
+            min_size: None,
+            max_size: None,
+            extension: None,
+            global: true,
+        })
+        .unwrap();
+    wait_for(&mut events, |e| {
+        matches!(e, Event::SearchUpdated { id: i, state: SearchState::Finished, .. } if *i == id)
+    })
+    .await;
+
+    let info = engine.search_info(id).unwrap();
+    assert_eq!(info.results.len(), 2, "both chained results arrive");
+    assert!(
+        info.results
+            .iter()
+            .any(|r| r.name.contains("La Senda de los Dragones"))
+    );
+    assert_eq!((info.global_servers, info.global_skipped), (1, 1));
+    assert!(
+        saw_words.load(Ordering::SeqCst),
+        "query split into keywords"
+    );
+    assert!(
+        !leaked.load(Ordering::SeqCst),
+        "server without UDP crypto got the query"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

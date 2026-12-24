@@ -139,6 +139,13 @@ pub struct SearchRequest {
     pub max_size: Option<u64>,
     /// Extension without the dot.
     pub extension: Option<String>,
+    /// Also ask the other servers in the list over UDP.
+    #[serde(default = "yes")]
+    pub global: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// State of a search.
@@ -165,6 +172,12 @@ pub struct SearchInfo {
     pub more_available: bool,
     /// Results, deduplicated by hash.
     pub results: Vec<SearchEntry>,
+    /// Other servers asked over UDP so far.
+    pub global_servers: u32,
+    /// Servers left out because they offer no obfuscated UDP.
+    pub global_skipped: u32,
+    /// True while the global part is still running.
+    pub global_running: bool,
 }
 
 /// A search result as shown to the user.

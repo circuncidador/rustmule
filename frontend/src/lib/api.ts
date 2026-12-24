@@ -55,6 +55,8 @@ export interface SearchRequest {
   minSize?: number | null
   maxSize?: number | null
   extension?: string | null
+  /** Also ask the other servers in the list over UDP (default true). */
+  global?: boolean
 }
 
 export interface SearchEntry {
@@ -78,6 +80,9 @@ export interface SearchInfo {
   state: 'running' | 'finished'
   moreAvailable: boolean
   results: SearchEntry[]
+  globalServers: number
+  globalSkipped: number
+  globalRunning: boolean
 }
 
 export type DownloadState = 'queued' | 'downloading' | 'paused' | 'complete' | 'error'

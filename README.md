@@ -269,6 +269,18 @@ Las carpetas compartidas extra tienen que estar montadas en el contenedor. No
 se aceptan carpetas del sistema ni ninguna que contenga la configuración o los
 temporales.
 
+### Búsqueda global
+
+Como en eMule, cada búsqueda va al servidor al que estás conectado y, con el
+interruptor **Global** (activado por defecto), también al resto de servidores
+de tu lista por UDP. El texto se divide en palabras que deben aparecer todas;
+usa comillas para una frase exacta (`"los dragones"`).
+
+La búsqueda global solo viaja **cifrada**, con la clave UDP que cada servidor
+entrega en su respuesta de estado. Con la ofuscación obligatoria, los servidores
+que no admiten UDP cifrado se omiten (la página de resultados dice cuántos);
+con «Preferida», a esos se les pregunta en claro.
+
 ### Auditoría y página Registro
 
 Con **Configuración → Auditoría** encendida, rustmule guarda lo que hace

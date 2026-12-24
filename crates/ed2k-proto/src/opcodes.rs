@@ -152,6 +152,12 @@ pub mod srv_flag {
     pub const TCP_OBFUSCATION: u32 = 0x0400;
     /// UDP flag: the server accepts obfuscated TCP connections.
     pub const UDP_TCP_OBFUSCATION: u32 = 0x0400;
+    /// UDP flag: extended search requests (`GLOBSEARCHREQ2`).
+    pub const UDP_EXT_GETFILES: u32 = 0x0002;
+    /// UDP flag: 64-bit file sizes over UDP.
+    pub const UDP_LARGEFILES: u32 = 0x0100;
+    /// UDP flag: the server accepts obfuscated UDP (with its UDP key).
+    pub const UDP_OBFUSCATION: u32 = 0x0200;
 }
 
 /// Server UDP opcodes (UDP port = TCP port + 4).
@@ -160,6 +166,14 @@ pub mod server_udp {
     pub const GLOB_SERV_STAT_REQ: u8 = 0x96;
     /// Status reply.
     pub const GLOB_SERV_STAT_RES: u8 = 0x97;
+    /// Global search with a tag set (servers with large-file UDP support).
+    pub const GLOB_SEARCH_REQ3: u8 = 0x90;
+    /// Global search, extended.
+    pub const GLOB_SEARCH_REQ2: u8 = 0x92;
+    /// Global search, original form.
+    pub const GLOB_SEARCH_REQ: u8 = 0x98;
+    /// Global search results (several may be chained in one datagram).
+    pub const GLOB_SEARCH_RES: u8 = 0x99;
 }
 
 /// File tag identifiers (search results, offers).

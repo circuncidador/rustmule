@@ -15,6 +15,9 @@ use crate::tag::{self, Tag, TagValue};
 use crate::types::{ClientId, FileHash, UserHash};
 use crate::wire::{ReadExt, WriteExt};
 
+/// Protocol byte of classic eDonkey packets.
+const OP_EDONKEY: u8 = 0xE3;
+
 /// Capabilities we always announce at login.
 pub const CLIENT_CAPABILITIES: u32 =
     srv_cap::ZLIB | srv_cap::NEW_TAGS | srv_cap::UNICODE | srv_cap::LARGE_FILES;
@@ -350,13 +353,40 @@ const SEARCH_META_U64: u8 = 0x08;
 const CMP_GREATER_EQUAL: u8 = 0x03;
 const CMP_LESS_EQUAL: u8 = 0x04;
 
+/// Splits search text into keywords the way eMule does: words separated by
+/// whitespace, all required, with `"quoted phrases"` kept together.
+///
+/// Servers index single words. Sending `ubuntu linux` as one keyword makes
+/// many of them look for that exact string and find nothing.
+#[must_use]
+pub fn search_keywords(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, chunk) in text.split('"').enumerate() {
+        if i % 2 == 1 {
+            let phrase = chunk.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !phrase.is_empty() {
+                out.push(phrase);
+            }
+        } else {
+            out.extend(chunk.split_whitespace().map(str::to_owned));
+        }
+    }
+    out
+}
+
 fn encode_search(q: &SearchQuery, out: &mut BytesMut) {
     let mut terms: Vec<BytesMut> = Vec::new();
 
-    let mut t = BytesMut::new();
-    t.put_u8(SEARCH_KEYWORD);
-    t.put_str16(q.text.trim());
-    terms.push(t);
+    let mut keywords = search_keywords(&q.text);
+    if keywords.is_empty() {
+        keywords.push(q.text.trim().to_owned());
+    }
+    for word in keywords {
+        let mut t = BytesMut::new();
+        t.put_u8(SEARCH_KEYWORD);
+        t.put_str16(&word);
+        terms.push(t);
+    }
 
     if let Some(ty) = q.file_type {
         terms.push(meta_str(ty.as_ed2k(), ft::FILETYPE));
@@ -531,6 +561,67 @@ fn read_addr(p: &mut &[u8]) -> Result<SocketAddrV4> {
     Ok(SocketAddrV4::new(Ipv4Addr::from(ip.to_le_bytes()), port))
 }
 
+/// Builds a global (UDP) search request for a server with the given UDP
+/// flags, as a full datagram (`E3 <opcode> <payload>`), choosing the opcode
+/// as eMule does. `None` when the query needs 64-bit sizes the server cannot
+/// handle.
+#[must_use]
+pub fn global_search_request(q: &SearchQuery, udp_flags: u32) -> Option<Vec<u8>> {
+    use crate::opcodes::srv_flag;
+    let large = srv_flag::UDP_LARGEFILES & udp_flags != 0;
+    let needs_64 = [q.min_size, q.max_size]
+        .into_iter()
+        .flatten()
+        .any(|v| u32::try_from(v).is_err());
+    if needs_64 && !large {
+        return None;
+    }
+    let mut b = BytesMut::new();
+    b.put_u8(OP_EDONKEY);
+    if large && udp_flags & srv_flag::UDP_EXT_GETFILES != 0 {
+        b.put_u8(server_udp::GLOB_SEARCH_REQ3);
+        // One tag: CT_SERVER_UDPSEARCH_FLAGS = SRVCAP_UDP_NEWTAGS_LARGEFILES,
+        // in the compact "new" form (uint8 type | 0x80, id, value).
+        b.put_u32_le(1);
+        b.put_slice(&[0x89, 0x0E, 0x01]);
+    } else if udp_flags & srv_flag::UDP_EXT_GETFILES != 0 {
+        b.put_u8(server_udp::GLOB_SEARCH_REQ2);
+    } else {
+        b.put_u8(server_udp::GLOB_SEARCH_REQ);
+    }
+    encode_search(q, &mut b);
+    Some(b.to_vec())
+}
+
+/// Parses a global search reply: one or more `E3 99 <result>` chained in
+/// one datagram.
+///
+/// # Errors
+///
+/// [`Error`] when the datagram is not a search reply or is truncated.
+pub fn parse_global_search_results(datagram: &[u8]) -> Result<Vec<SearchResult>> {
+    let mut p = datagram;
+    let mut results = Vec::new();
+    loop {
+        let proto = p.read_u8("protocol")?;
+        let op = p.read_u8("opcode")?;
+        if proto != OP_EDONKEY || op != server_udp::GLOB_SEARCH_RES {
+            if results.is_empty() {
+                return Err(Error::Invalid {
+                    field: "global search reply",
+                    reason: format!("unexpected packet {proto:#04x} {op:#04x}"),
+                });
+            }
+            break;
+        }
+        results.push(decode_result(&mut p)?);
+        if p.remaining() <= 2 || results.len() >= 1000 {
+            break;
+        }
+    }
+    Ok(results)
+}
+
 fn decode_result(p: &mut &[u8]) -> Result<SearchResult> {
     let hash = FileHash(p.read_array16("result hash")?);
     let client_id = ClientId(p.read_u32("result client id")?);
@@ -602,6 +693,11 @@ pub struct ServerUdpStatus {
     pub udp_flags: u32,
     /// Port for obfuscated TCP connections (0 = none).
     pub tcp_obfuscation_port: u16,
+    /// Port for obfuscated UDP (0 = none).
+    pub udp_obfuscation_port: u16,
+    /// Key for obfuscated UDP with this server, specific to our IP
+    /// (0 = none).
+    pub udp_key: u32,
 }
 
 /// Builds a UDP status request datagram (`0xE3 0x96 challenge`).
@@ -642,8 +738,12 @@ pub fn parse_udp_status(datagram: &[u8], challenge: u32) -> Result<ServerUdpStat
         p.advance(8);
         s.udp_flags = p.get_u32_le();
         if p.remaining() >= 8 {
-            p.advance(4 + 2);
+            p.advance(4); // low-ID users
+            s.udp_obfuscation_port = p.get_u16_le();
             s.tcp_obfuscation_port = p.get_u16_le();
+            if p.remaining() >= 4 {
+                s.udp_key = p.get_u32_le();
+            }
         }
     }
     Ok(s)
@@ -876,5 +976,86 @@ mod tests {
                 len: 3
             }
         );
+    }
+
+    #[test]
+    fn keywords_split_like_emule() {
+        assert_eq!(
+            search_keywords("  aliados   peligrosos "),
+            ["aliados", "peligrosos"]
+        );
+        assert_eq!(
+            search_keywords(r#"senda "los  dragones" epub"#),
+            ["senda", "los dragones", "epub"]
+        );
+        assert!(search_keywords("  ").is_empty());
+    }
+
+    #[test]
+    fn multi_word_search_is_an_and_of_keywords() {
+        let q = SearchQuery {
+            text: "aliados peligrosos".into(),
+            file_type: None,
+            min_size: None,
+            max_size: None,
+            extension: None,
+        };
+        let mut b = BytesMut::new();
+        encode_search(&q, &mut b);
+        let mut want = BytesMut::new();
+        want.put_slice(&SEARCH_AND);
+        want.put_u8(SEARCH_KEYWORD);
+        want.put_str16("aliados");
+        want.put_u8(SEARCH_KEYWORD);
+        want.put_str16("peligrosos");
+        assert_eq!(b, want);
+    }
+
+    #[test]
+    fn global_search_opcode_follows_server_flags() {
+        use crate::opcodes::srv_flag;
+        let q = SearchQuery {
+            text: "x".into(),
+            file_type: None,
+            min_size: Some(5 << 30),
+            max_size: None,
+            extension: None,
+        };
+        let r3 = global_search_request(&q, srv_flag::UDP_EXT_GETFILES | srv_flag::UDP_LARGEFILES)
+            .unwrap();
+        assert_eq!(&r3[..9], &[0xE3, 0x90, 1, 0, 0, 0, 0x89, 0x0E, 0x01]);
+        // 64-bit size, server without large-file support: not sent.
+        assert!(global_search_request(&q, srv_flag::UDP_EXT_GETFILES).is_none());
+        let small = SearchQuery {
+            min_size: None,
+            ..q
+        };
+        assert_eq!(
+            global_search_request(&small, srv_flag::UDP_EXT_GETFILES).unwrap()[1],
+            0x92
+        );
+        assert_eq!(global_search_request(&small, 0).unwrap()[1], 0x98);
+    }
+
+    #[test]
+    fn parses_chained_global_results() {
+        let one = |h: u8| {
+            let mut b = BytesMut::new();
+            b.put_slice(&[0xE3, 0x99]);
+            b.put_slice(&[h; 16]);
+            b.put_u32_le(0);
+            b.put_u16_le(0);
+            b.put_u32_le(2);
+            Tag::id(ct::NAME, TagValue::Str(format!("f{h}.epub"))).encode(&mut b);
+            Tag::id(ft::FILESIZE, TagValue::U32(5_684_479)).encode(&mut b);
+            b
+        };
+        let mut d = one(1);
+        d.extend_from_slice(&one(2));
+        let r = parse_global_search_results(&d).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1].name.as_deref(), Some("f2.epub"));
+        assert_eq!(r[0].size, Some(5_684_479));
+        assert!(parse_global_search_results(&[0xE3, 0x97, 0, 0]).is_err());
     }
 }

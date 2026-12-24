@@ -253,7 +253,7 @@ async fn udp_obfuscation_port(ip: Ipv4Addr, tcp_port: u16) -> Option<u16> {
 }
 
 /// Sends a UDP status request (to the TCP port + 4) and waits for the reply.
-async fn udp_status(ip: Ipv4Addr, tcp_port: u16) -> Option<ServerUdpStatus> {
+pub(crate) async fn udp_status(ip: Ipv4Addr, tcp_port: u16) -> Option<ServerUdpStatus> {
     let udp_port = tcp_port.checked_add(4)?;
     let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
     let challenge = 0x55AA_0000 | u32::from(rand::random::<u16>());
