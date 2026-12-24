@@ -1,0 +1,6 @@
+# Linux line endings everywhere: scripts and Dockerfiles break with CRLF.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.jpg binary
+*.webp binary

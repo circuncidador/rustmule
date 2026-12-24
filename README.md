@@ -4,6 +4,12 @@
 
 <h1 align="center">rustmule</h1>
 
+<p align="center">
+  <a href="https://github.com/circuncidador/rustmule/actions/workflows/ci.yml"><img src="https://github.com/circuncidador/rustmule/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/licencia-MIT%20%2F%20Apache--2.0-blue" alt="Licencia MIT o Apache-2.0">
+  <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="Rust 1.88+">
+</p>
+
 Cliente eD2k (la red de eMule) escrito en Rust, pensado para correr en Docker
 y manejarse desde una interfaz web hecha con React + shadcn/ui.
 
@@ -24,15 +30,22 @@ y manejarse desde una interfaz web hecha con React + shadcn/ui.
 
 - Conexión a servidores eD2k **siempre ofuscada** (Diffie-Hellman + RC4, como
   eMule). El puerto ofuscado se averigua por UDP o se lee del `server.met`.
-- Búsquedas con filtros, cola de descargas, importación de `server.met`.
+- Búsquedas con filtros, divididas en palabras como eMule, en el servidor
+  conectado y **globales** en el resto de la lista (por UDP, solo cifradas).
+- Cola de descargas, importación de `server.met`, fuentes conectadas por
+  descarga y velocidades totales en la barra de estado.
 - **Descargas** desde otros clientes con conexiones **ofuscadas obligatorias**.
   Cada parte de 9,28 MB se verifica con MD4 contra el *hashset* del fichero
   (que a su vez se comprueba contra el hash del enlace). Retoma tras un
   reinicio.
 - Probado contra **aMule 2.3.3 real** con obfuscación obligatoria en ambos
   lados: descarga completa y verificada byte a byte.
+- Probado en la red eD2k real: conexión ofuscada con HighID, fuentes y
+  descargas.
 - Panel de seguridad, VPN con *kill switch* (gluetun + ProtonVPN) y Tailscale
   preparado.
+- Registro de auditoría opcional con ventana en vivo, página de
+  Configuración, borrado seguro de compartidos desde la web.
 
 **Todavía no:**
 
@@ -381,9 +394,23 @@ new-york). `components.json` está configurado, así que puedes añadir más con
 
 1. **Subidas** con la misma política: solo ficheros completos, ofuscadas, cola
    con límites, y créditos con identificación segura.
-2. **Red:** búsquedas globales por UDP, Kad 2.0 ofuscado.
+2. **Red:** Kad 2.0 ofuscado.
 3. **Interfaz:** login, estadísticas y gráficas de velocidad, categorías.
 
 ## Licencia
 
-GPL-3.0-or-later, como eMule.
+A tu elección, cualquiera de estas dos:
+
+- [MIT](LICENSE-MIT)
+- [Apache 2.0](LICENSE-APACHE)
+
+rustmule es una implementación propia del protocolo eD2k; no contiene código
+de eMule ni de aMule.
+
+Salvo que digas lo contrario, cualquier contribución que envíes se publicará
+con esas mismas dos licencias, sin condiciones adicionales.
+
+## Informar de vulnerabilidades
+
+Si encuentras una vulnerabilidad, no abras un issue público: lee
+[SECURITY.md](SECURITY.md).

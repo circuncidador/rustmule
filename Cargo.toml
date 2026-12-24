@@ -6,8 +6,8 @@ members = ["crates/ed2k-proto", "crates/rustmule-core", "crates/rustmuled"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/your-user/rustmule"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/circuncidador/rustmule"
 
 [workspace.dependencies]
 ed2k-proto = { path = "crates/ed2k-proto" }
