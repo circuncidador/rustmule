@@ -10,7 +10,7 @@ COPY . .
 RUN npm run build
 
 # Unprivileged nginx: runs as uid 101, listens on 8080, needs no capabilities.
-FROM nginxinc/nginx-unprivileged:1.29-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 # The image runs envsubst on /etc/nginx/templates/*.template at start.
 ENV RUSTMULE_BACKEND=http://backend:8080
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
