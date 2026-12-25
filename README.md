@@ -49,6 +49,7 @@ de una herramienta así:
 - [Seguridad](#seguridad)
 - [Requisitos](#requisitos)
 - [Arranque rápido con Docker (con VPN)](#arranque-rápido-con-docker-con-vpn)
+- [Imágenes precompiladas](#imágenes-precompiladas)
 - [Actualizar, parar y desinstalar](#actualizar-parar-y-desinstalar)
 - [Desarrollo](#desarrollo)
 - [Configuración](#configuración)
@@ -56,6 +57,7 @@ de una herramienta así:
 - [Estructura](#estructura)
 - [Hoja de ruta](#hoja-de-ruta)
 - [Contribuir](#contribuir)
+- [Versiones](#versiones)
 - [Aviso legal](#aviso-legal)
 - [Agradecimientos](#agradecimientos)
 - [Licencia](#licencia)
@@ -304,6 +306,31 @@ Está preparado pero apagado. Para activarlo:
 > En Linux, si `./data` lo crea Docker como root, el contenedor (uid 1000) no
 > podrá escribir: `mkdir -p data/config data/downloads && sudo chown -R 1000:1000 data`.
 
+## Imágenes precompiladas
+
+Cada versión publica dos imágenes en GitHub Packages, para **amd64** (PC,
+servidores) y **arm64** (Raspberry Pi 4/5 con sistema de 64 bits, Mac con Apple
+Silicon, servidores ARM):
+
+| Imagen | Contenido |
+|---|---|
+| `ghcr.io/circuncidador/rustmule` | backend (`rustmuled`) |
+| `ghcr.io/circuncidador/rustmule-web` | interfaz web (nginx) |
+
+Etiquetas: la versión exacta (`0.2.0`), la serie (`0.2`, recibe las
+correcciones) y `latest`. Docker elige solo la arquitectura de tu equipo.
+
+Para usarlas en vez de compilar, añade `docker-compose.images.yml`:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
+# o sin VPN:
+docker compose -f docker-compose.novpn.yml -f docker-compose.images.yml up -d
+```
+
+Para fijar una versión, pon `RUSTMULE_VERSION=0.2.0` en `.env`. Para
+actualizar, repite el mismo comando: descarga la imagen nueva si la hay.
+
 ## Actualizar, parar y desinstalar
 
 ```bash
@@ -506,8 +533,35 @@ como nació el proyecto.
    cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
    cd frontend && npx oxlint src && npm run build
    ```
-4. Explica en el commit qué cambia y por qué. Si toca la seguridad (red,
-   disco, cifrado), dilo y añade un test que lo demuestre.
+4. Escribe los commits con el formato
+   [Conventional Commits](https://www.conventionalcommits.org/es/): el
+   prefijo decide la siguiente versión (ver [Versiones](#versiones)). Explica
+   en el cuerpo qué cambia y por qué. Si toca la seguridad (red, disco,
+   cifrado), dilo y añade un test que lo demuestre.
+
+## Versiones
+
+rustmule sigue [versionado semántico](https://semver.org/lang/es/) y las
+versiones salen solas con
+[release-please](https://github.com/googleapis/release-please):
+
+1. Cada commit en `master` empieza por un tipo:
+
+   | Prefijo | Para | Efecto en la versión |
+   |---|---|---|
+   | `feat:` | una función nueva | sube la menor (0.**2**.0) |
+   | `fix:` | una corrección | sube el parche (0.2.**1**) |
+   | `feat!:` o `BREAKING CHANGE:` | un cambio incompatible | sube la mayor (mientras sea 0.x, la menor) |
+   | `docs:`, `perf:`, `refactor:`, `test:`, `ci:`, `chore:` | lo demás | no publica versión por sí solo |
+
+   Ejemplo: `fix: no perder la cola de descargas al reiniciar`.
+2. Con cada push, release-please mantiene abierto un *pull request* de
+   versión con el número siguiente y el `CHANGELOG.md` escrito a partir de
+   los commits.
+3. Al fusionar ese *pull request* se crea la etiqueta (`v0.2.0`), la versión en
+   GitHub con sus notas, y se publican las imágenes Docker para amd64 y arm64.
+
+La versión que estás usando aparece abajo a la izquierda en la interfaz.
 
 Las vulnerabilidades no van en issues públicos: mira
 [SECURITY.md](SECURITY.md).

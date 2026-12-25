@@ -97,6 +97,17 @@ export function AppShell({
           <div>
             Puerto TCP: <span className="text-foreground tabular">{status?.tcpPort ?? '—'}</span>
           </div>
+          {status?.version ? (
+            <a
+              href={`https://github.com/circuncidador/rustmule/releases/tag/v${status.version}`}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-foreground block tabular"
+              title="Notas de esta versión"
+            >
+              rustmule v{status.version}
+            </a>
+          ) : null}
         </div>
       </aside>
 

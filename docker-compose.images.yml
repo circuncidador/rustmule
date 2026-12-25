@@ -1,0 +1,14 @@
+# Use the published images instead of building them.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
+#   docker compose -f docker-compose.novpn.yml -f docker-compose.images.yml up -d
+#
+# RUSTMULE_VERSION in .env pins a release (e.g. 0.2.0, or 0.2 for its
+# fixes); without it, the latest release is used.
+services:
+  backend:
+    image: ghcr.io/circuncidador/rustmule:${RUSTMULE_VERSION:-latest}
+    pull_policy: always
+  frontend:
+    image: ghcr.io/circuncidador/rustmule-web:${RUSTMULE_VERSION:-latest}
+    pull_policy: always

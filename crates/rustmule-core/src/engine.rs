@@ -396,6 +396,7 @@ impl Engine {
             download_speed,
             // No uploads yet.
             upload_speed: 0,
+            version: env!("CARGO_PKG_VERSION"),
         }
     }
 

@@ -32,6 +32,8 @@ export interface Status {
   downloadSpeed: number
   /** Bytes per second, all uploads together. */
   uploadSpeed: number
+  /** rustmule version. */
+  version: string
 }
 
 export interface ServerInfo {
