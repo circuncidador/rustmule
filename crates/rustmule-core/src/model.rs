@@ -27,6 +27,8 @@ pub struct Status {
     pub download_speed: u64,
     /// Total upload speed, bytes per second.
     pub upload_speed: u64,
+    /// rustmule version (set by each release).
+    pub version: &'static str,
 }
 
 /// Server connection state.
