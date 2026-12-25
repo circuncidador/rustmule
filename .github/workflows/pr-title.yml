@@ -1,0 +1,31 @@
+name: Título de la PR
+
+# With squash merges, the pull request title becomes the commit on master,
+# and release-please reads that commit to decide the next version. Fail
+# early if the title does not follow Conventional Commits.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  conventional:
+    name: título convencional
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar el título
+        env:
+          # Passed through the environment, never interpolated into the
+          # script: a title is untrusted input.
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='feat|fix|perf|revert|docs|deps|refactor|test|ci|chore|build|style'
+          if printf '%s' "$TITLE" | grep -qE "^($types)(\([a-z0-9._/-]+\))?!?: .+"; then
+            echo "OK: $TITLE"
+            exit 0
+          fi
+          echo "::error::El título de la PR debe seguir Conventional Commits, p. ej. «feat: búsqueda por categorías» o «fix: no perder la cola al reiniciar»."
+          echo "Tipos válidos: ${types//|/, }"
+          echo "Título actual: $TITLE"
+          exit 1
