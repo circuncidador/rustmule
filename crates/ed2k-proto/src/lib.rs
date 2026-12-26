@@ -17,6 +17,7 @@
 pub mod codec;
 pub mod error;
 pub mod hash;
+pub mod kad;
 pub mod link;
 pub mod obfuscation;
 pub mod opcodes;

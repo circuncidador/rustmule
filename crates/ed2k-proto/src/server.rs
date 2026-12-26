@@ -374,6 +374,14 @@ pub fn search_keywords(text: &str) -> Vec<String> {
     out
 }
 
+/// The search expression alone (no opcode), as Kad keyword searches carry it.
+#[must_use]
+pub fn search_terms(q: &SearchQuery) -> Vec<u8> {
+    let mut b = BytesMut::new();
+    encode_search(q, &mut b);
+    b.to_vec()
+}
+
 fn encode_search(q: &SearchQuery, out: &mut BytesMut) {
     let mut terms: Vec<BytesMut> = Vec::new();
 
@@ -627,7 +635,16 @@ fn decode_result(p: &mut &[u8]) -> Result<SearchResult> {
     let client_id = ClientId(p.read_u32("result client id")?);
     let port = p.read_u16("result port")?;
     let tags = tag::decode_list(p)?;
+    result_from_tags(hash, client_id, port, &tags)
+}
 
+/// Builds a search result from its tags (shared by server and Kad results).
+pub(crate) fn result_from_tags(
+    hash: FileHash,
+    client_id: ClientId,
+    port: u16,
+    tags: &[Tag],
+) -> Result<SearchResult> {
     let mut r = SearchResult {
         hash,
         client_id,
@@ -646,13 +663,23 @@ fn decode_result(p: &mut &[u8]) -> Result<SearchResult> {
     let mut size_hi: Option<u64> = None;
     let as_u32 = |t: &Tag| t.as_u64().and_then(|v| u32::try_from(v).ok());
 
-    for t in &tags {
+    for t in tags {
         let tag::TagName::Id(id) = t.name else {
             continue;
         };
         match id {
             ft::FILENAME => r.name = t.as_str().map(str::to_owned),
-            ft::FILESIZE => size_lo = t.as_u64(),
+            // Kad 1 nodes still send 64-bit sizes as an 8-byte BSOB.
+            ft::FILESIZE => {
+                size_lo = match &t.value {
+                    TagValue::Bytes(b) if b.len() == 8 => {
+                        let mut le = [0u8; 8];
+                        le.copy_from_slice(b);
+                        Some(u64::from_le_bytes(le))
+                    }
+                    _ => t.as_u64(),
+                }
+            }
             ft::FILESIZE_HI => size_hi = t.as_u64(),
             ft::FILETYPE => r.file_type = t.as_str().map(str::to_owned),
             ft::SOURCES => r.sources = as_u32(t),
