@@ -34,6 +34,16 @@ export interface Status {
   uploadSpeed: number
   /** rustmule version. */
   version: string
+  kad: KadStatus
+}
+
+export type KadState = 'disabled' | 'noNodes' | 'connecting' | 'connected'
+
+export interface KadStatus {
+  state: KadState
+  contacts: number
+  responsive: number
+  lookups: number
 }
 
 export interface ServerInfo {
@@ -63,6 +73,8 @@ export interface SearchRequest {
   extension?: string | null
   /** Also ask the other servers in the list over UDP (default true). */
   global?: boolean
+  /** Also search the Kad network (default true). */
+  kad?: boolean
 }
 
 export interface SearchEntry {
@@ -89,6 +101,8 @@ export interface SearchInfo {
   globalServers: number
   globalSkipped: number
   globalRunning: boolean
+  kadRunning: boolean
+  kadResults: number
 }
 
 export type DownloadState = 'queued' | 'downloading' | 'paused' | 'complete' | 'error'
@@ -162,6 +176,7 @@ export interface Settings {
   maxSessionsPerFile: number
   auditLog: boolean
   auditVerbose: boolean
+  kadEnabled: boolean
 }
 
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace'
@@ -212,6 +227,7 @@ export type EngineEvent =
   | { type: 'sharedChanged' }
   | { type: 'securityChanged' }
   | { type: 'settingsChanged' }
+  | { type: 'kadChanged' }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'resync' }
   | { type: 'logLine'; data: LogEntry }
@@ -262,6 +278,10 @@ export const api = {
     request<ServerInfo>('POST', '/servers', { host, port, name: name || null }),
   removeServer: (id: string) => request<void>('DELETE', `/servers/${enc(id)}`),
   importServerMet: (file: Blob) => request<{ added: number }>('POST', '/servers/import', file),
+
+  kad: () => request<KadStatus>('GET', '/kad'),
+  importNodesDat: (file: Blob) => request<{ added: number }>('POST', '/kad/nodes', file),
+  importNodesDatUrl: (url: string) => request<{ added: number }>('POST', '/kad/nodes/url', { url }),
   connect: (id?: string) => request<void>('POST', id ? `/servers/${enc(id)}/connect` : '/connect'),
   disconnect: () => request<void>('POST', '/disconnect'),
   serverMessages: () => request<ServerMessage[]>('GET', '/server-messages'),

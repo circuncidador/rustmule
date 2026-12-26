@@ -26,7 +26,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { api, type FileType, type SearchEntry } from '@/lib/api'
-import { useIsConnected } from '@/lib/events'
+import { useIsConnected, useLive } from '@/lib/events'
 import { fileTypeLabel, formatBytes, formatDuration } from '@/lib/format'
 import { copyText, toastError } from '@/lib/mutations'
 import { useSearchTabs } from '@/lib/search-tabs'
@@ -47,15 +47,17 @@ const MB = 1024 * 1024
 
 export function SearchPage() {
   const connected = useIsConnected()
+  const { status } = useLive()
+  const kadReady = status?.kad.state === 'connected'
   const tabs = useSearchTabs()
 
   return (
     <div className="space-y-6 p-4 md:p-6">
       <PageHeader
         title="Buscar"
-        description="Busca en el servidor al que estás conectado y, con «Global», en el resto de tu lista."
+        description="Busca en el servidor conectado, con «Global» en el resto de tu lista y con «Kad» en la red sin servidores."
       />
-      <SearchForm disabled={!connected} />
+      <SearchForm disabled={!connected && !kadReady} />
       <LinkForm />
 
       {tabs.tabs.length > 0 ? (
@@ -108,6 +110,7 @@ function SearchForm({ disabled }: { disabled: boolean }) {
   const [maxMb, setMaxMb] = useState('')
   const [ext, setExt] = useState('')
   const [global, setGlobal] = useState(true)
+  const [kad, setKad] = useState(true)
 
   const search = useMutation({
     mutationFn: () =>
@@ -118,6 +121,7 @@ function SearchForm({ disabled }: { disabled: boolean }) {
         maxSize: maxMb ? Math.round(Number(maxMb) * MB) : null,
         extension: ext.trim() || null,
         global,
+        kad,
       }),
     onSuccess: ({ id }) => tabs.add({ id, text: text.trim() }),
     onError: toastError,
@@ -136,7 +140,7 @@ function SearchForm({ disabled }: { disabled: boolean }) {
           <Input
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={disabled ? 'Conéctate a un servidor para buscar' : 'Nombre del archivo…'}
+            placeholder={disabled ? 'Conéctate a un servidor o a Kad para buscar' : 'Nombre del archivo…'}
             className="pl-9"
             disabled={disabled}
           />
@@ -146,7 +150,7 @@ function SearchForm({ disabled }: { disabled: boolean }) {
           Buscar
         </Button>
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
         <div className="grid gap-1.5">
           <Label className="text-muted-foreground text-xs">Tipo</Label>
           <Select value={type} onValueChange={(v) => setType(v as FileType | 'any')} disabled={disabled}>
@@ -202,6 +206,15 @@ function SearchForm({ disabled }: { disabled: boolean }) {
           >
             <Switch id="search-global" checked={global} onCheckedChange={setGlobal} disabled={disabled} />
             <span className="text-muted-foreground text-xs">{global ? 'Todos los servidores' : 'Solo el actual'}</span>
+          </div>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="search-kad" className="text-muted-foreground text-xs">
+            Kad
+          </Label>
+          <div className="flex h-8 items-center gap-2" title="Busca también en la red Kad, cifrado, si estás conectado">
+            <Switch id="search-kad" checked={kad} onCheckedChange={setKad} disabled={disabled} />
+            <span className="text-muted-foreground text-xs">{kad ? 'Incluir' : 'No'}</span>
           </div>
         </div>
       </div>
@@ -350,6 +363,12 @@ function SearchResults({ id }: { id: number }) {
             >
               Global: {search.data.globalServers} {search.data.globalServers === 1 ? 'servidor' : 'servidores'}
               {search.data.globalSkipped ? ` · ${search.data.globalSkipped} omitidos sin cifrado` : ''}
+            </span>
+          ) : null}
+          {search.data && (search.data.kadRunning || search.data.kadResults > 0) ? (
+            <span className="text-muted-foreground ml-3 inline-flex items-center gap-1 text-xs">
+              {search.data.kadRunning ? <Loader2 className="size-3 animate-spin" /> : null}
+              Kad: {search.data.kadResults} {search.data.kadResults === 1 ? 'resultado' : 'resultados'}
             </span>
           ) : null}
         </div>
