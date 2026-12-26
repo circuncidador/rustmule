@@ -67,6 +67,8 @@ pub struct Config {
     pub audit_log: bool,
     /// Include debug-level protocol detail in the audit log.
     pub audit_verbose: bool,
+    /// Join the Kad network (client only, obfuscated).
+    pub kad_enabled: bool,
     /// Settings fixed by environment variables ([`crate::model::Settings`]
     /// field names). The web UI cannot change them.
     pub locked: BTreeSet<&'static str>,
@@ -94,6 +96,7 @@ impl Default for Config {
             max_sessions_per_file: 6,
             audit_log: false,
             audit_verbose: false,
+            kad_enabled: true,
             locked: BTreeSet::new(),
         }
     }
@@ -135,6 +138,7 @@ impl Config {
             ("RUSTMULE_MAX_SESSIONS_PER_FILE", "maxSessionsPerFile"),
             ("RUSTMULE_AUDIT_LOG", "auditLog"),
             ("RUSTMULE_AUDIT_VERBOSE", "auditVerbose"),
+            ("RUSTMULE_KAD", "kadEnabled"),
         ] {
             if var(env).is_some() {
                 c.locked.insert(field);
@@ -206,6 +210,9 @@ impl Config {
         }
         if let Some(v) = var("RUSTMULE_AUDIT_VERBOSE") {
             c.audit_verbose = flag(v);
+        }
+        if let Some(v) = var("RUSTMULE_KAD") {
+            c.kad_enabled = flag(v);
         }
         c
     }

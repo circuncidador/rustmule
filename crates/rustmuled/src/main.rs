@@ -2,6 +2,7 @@
 
 mod api;
 mod audit;
+mod fetch;
 
 use std::net::SocketAddr;
 

@@ -58,6 +58,8 @@ pub struct Settings {
     pub audit_log: bool,
     /// Verbose audit log.
     pub audit_verbose: bool,
+    /// Join the Kad network.
+    pub kad_enabled: bool,
 }
 
 /// A change request: only the fields present are touched. Also the format of
@@ -98,6 +100,9 @@ pub struct SettingsUpdate {
     /// Verbose audit log.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audit_verbose: Option<bool>,
+    /// Join the Kad network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kad_enabled: Option<bool>,
 }
 
 /// Fixed paths, shown read-only.
@@ -166,6 +171,7 @@ impl Settings {
             max_sessions_per_file: c.max_sessions_per_file,
             audit_log: c.audit_log,
             audit_verbose: c.audit_verbose,
+            kad_enabled: c.kad_enabled,
         }
     }
 }
@@ -190,6 +196,7 @@ impl SettingsUpdate {
         push(self.max_sessions_per_file.is_some(), "maxSessionsPerFile");
         push(self.audit_log.is_some(), "auditLog");
         push(self.audit_verbose.is_some(), "auditVerbose");
+        push(self.kad_enabled.is_some(), "kadEnabled");
         v
     }
 
@@ -228,6 +235,9 @@ impl SettingsUpdate {
         }
         if l("auditVerbose") {
             self.audit_verbose = None;
+        }
+        if l("kadEnabled") {
+            self.kad_enabled = None;
         }
         self
     }
@@ -319,6 +329,9 @@ impl SettingsUpdate {
         if let Some(v) = self.audit_verbose {
             cfg.audit_verbose = v;
         }
+        if let Some(v) = self.kad_enabled {
+            cfg.kad_enabled = v;
+        }
     }
 
     /// Fills absent fields from `other` (newer wins).
@@ -335,6 +348,7 @@ impl SettingsUpdate {
             max_sessions_per_file: self.max_sessions_per_file.or(base.max_sessions_per_file),
             audit_log: self.audit_log.or(base.audit_log),
             audit_verbose: self.audit_verbose.or(base.audit_verbose),
+            kad_enabled: self.kad_enabled.or(base.kad_enabled),
         }
     }
 }

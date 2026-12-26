@@ -92,7 +92,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// True for addresses that belong to the public internet.
-pub(crate) fn is_public_unicast(ip: Ipv4Addr) -> bool {
+pub fn is_public_unicast(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     !(ip.is_unspecified()
         || ip.is_loopback()

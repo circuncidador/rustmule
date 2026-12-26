@@ -37,6 +37,7 @@ fn temp_dir(name: &str) -> PathBuf {
 fn config(dir: &Path) -> Config {
     Config {
         tcp_port: 0,
+        udp_port: 0,
         data_dir: dir.join("config"),
         incoming_dir: dir.join("incoming"),
         temp_dir: dir.join("temp"),
@@ -502,6 +503,7 @@ async fn obfuscated_login_and_search() {
             max_size: None,
             extension: None,
             global: false,
+            kad: false,
         })
         .unwrap();
     assert_eq!(next(&mut conn).await.opcode, cs::SEARCH_REQUEST);
@@ -690,6 +692,7 @@ async fn global_search_is_obfuscated_and_skips_servers_without_udp_crypto() {
             max_size: None,
             extension: None,
             global: true,
+            kad: false,
         })
         .unwrap();
     wait_for(&mut events, |e| {
@@ -712,6 +715,284 @@ async fn global_search_is_obfuscated_and_skips_servers_without_udp_crypto() {
     assert!(
         !leaked.load(Ordering::SeqCst),
         "server without UDP crypto got the query"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// -- Kad -----------------------------------------------------------------------
+
+/// What a fake Kad node saw.
+#[derive(Default)]
+struct KadNodeLog {
+    plain_datagrams: usize,
+    requests: Vec<u8>,
+}
+
+/// A fake Kad node: decrypts with its own ID, answers encrypted with the
+/// verify key the client sent, and serves keyword results and one source.
+async fn kad_node(
+    id: ed2k_proto::kad::KadId,
+    sock: UdpSocket,
+    all: Vec<ed2k_proto::kad::KadContact>,
+    keyword: ed2k_proto::kad::KadId,
+    file: ed2k_proto::kad::KadId,
+    log: std::sync::Arc<std::sync::Mutex<KadNodeLog>>,
+) {
+    use ed2k_proto::kad::{self, KadKey, op};
+    let mut buf = vec![0u8; 65536];
+    loop {
+        let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+            return;
+        };
+        let data = &buf[..n];
+        let Some(d) = kad::decrypt(data, id, 0) else {
+            log.lock().unwrap().plain_datagrams += 1;
+            continue;
+        };
+        let opcode = d.datagram[1];
+        let body = &d.datagram[2..];
+        log.lock().unwrap().requests.push(opcode);
+        let contacts_bytes = |target: kad::KadId, max: usize| {
+            let mut sorted = all.clone();
+            sorted.sort_by_key(|c| c.id.distance(target));
+            let mut b = Vec::new();
+            for c in sorted.into_iter().take(max) {
+                b.extend_from_slice(&c.id.to_wire());
+                b.extend_from_slice(&u32::from(c.ip).to_le_bytes());
+                b.extend_from_slice(&c.udp_port.to_le_bytes());
+                b.extend_from_slice(&c.tcp_port.to_le_bytes());
+                b.push(c.version);
+            }
+            b
+        };
+        let reply = match opcode {
+            op::BOOTSTRAP_REQ => {
+                let mut b = id.to_wire().to_vec();
+                b.extend_from_slice(&4662u16.to_le_bytes());
+                b.push(8);
+                let n = all.len().min(20);
+                b.extend_from_slice(&u16::try_from(n).unwrap().to_le_bytes());
+                b.extend_from_slice(&contacts_bytes(id, n));
+                kad::packet(op::BOOTSTRAP_RES, &b)
+            }
+            op::REQ => {
+                let target = kad::KadId::from_wire(body[1..17].try_into().unwrap());
+                assert_eq!(
+                    kad::KadId::from_wire(body[17..33].try_into().unwrap()),
+                    id,
+                    "REQ names the receiver"
+                );
+                let mut b = target.to_wire().to_vec();
+                let n = all.len().min(11);
+                b.push(u8::try_from(n).unwrap());
+                b.extend_from_slice(&contacts_bytes(target, n));
+                kad::packet(op::RES, &b)
+            }
+            op::SEARCH_KEY_REQ | op::SEARCH_SOURCE_REQ => {
+                let target = kad::KadId::from_wire(body[..16].try_into().unwrap());
+                let mut b = id.to_wire().to_vec();
+                b.extend_from_slice(&target.to_wire());
+                let mut answers = BytesMut::new();
+                let mut count = 0u16;
+                if opcode == op::SEARCH_KEY_REQ && target == keyword {
+                    for (h, name) in [
+                        (
+                            0xD0u8,
+                            "La Senda de los Dragones 10) Aliados peligrosos.epub",
+                        ),
+                        (0xD1, "Aliados peligrosos (otra edición).epub"),
+                    ] {
+                        answers.put_slice(&kad::KadId::from_hash([h; 16]).to_wire());
+                        answers.put_u8(3);
+                        Tag::id(ft::FILENAME, TagValue::Str(name.into())).encode(&mut answers);
+                        Tag::id(ft::FILESIZE, TagValue::U32(5_684_479)).encode(&mut answers);
+                        Tag::id(ft::SOURCES, TagValue::U32(4)).encode(&mut answers);
+                        count += 1;
+                    }
+                }
+                if opcode == op::SEARCH_SOURCE_REQ && target == file {
+                    // One source the client can reach, one that needs a buddy.
+                    for kind in [1u8, 3] {
+                        answers.put_slice(&kad::KadId::from_hash([0xAB; 16]).to_wire());
+                        answers.put_u8(4);
+                        Tag::id(kad::tag_id::SOURCE_TYPE, TagValue::U8(kind)).encode(&mut answers);
+                        Tag::id(
+                            kad::tag_id::SOURCE_IP,
+                            TagValue::U32(u32::from(Ipv4Addr::LOCALHOST)),
+                        )
+                        .encode(&mut answers);
+                        Tag::id(kad::tag_id::SOURCE_PORT, TagValue::U16(9)).encode(&mut answers);
+                        Tag::id(kad::tag_id::ENCRYPTION, TagValue::U8(0x01)).encode(&mut answers);
+                        count += 1;
+                    }
+                }
+                b.extend_from_slice(&count.to_le_bytes());
+                b.extend_from_slice(&answers);
+                kad::packet(op::SEARCH_RES, &b)
+            }
+            _ => continue,
+        };
+        // Answer the way eMule does: with the client's verify key.
+        let wire = kad::encrypt(
+            &reply,
+            KadKey::ReceiverKey(d.sender_verify_key),
+            d.sender_verify_key,
+            0x1234_5678,
+            rand::random(),
+            rand::random(),
+        );
+        let _ = sock.send_to(&wire, from).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kad_finds_keywords_and_sources_obfuscated_only() {
+    use ed2k_proto::kad::{self, KadContact, KadId};
+    use std::sync::{Arc, Mutex};
+
+    let dir = temp_dir("kad");
+    let keyword = KadId::keyword("aliados");
+    let file_hash = FileHash([0x5A; 16]);
+    let file = KadId::from_hash(file_hash.0);
+
+    // Twelve nodes: six close to the keyword, six close to the file. Plus one
+    // old node without obfuscation that must never be contacted.
+    let mut socks = Vec::new();
+    let mut contacts = Vec::new();
+    for i in 0..12u128 {
+        let near = if i < 6 { keyword } else { file };
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = sock.local_addr().unwrap().port();
+        contacts.push(KadContact {
+            id: KadId(near.0 ^ (i + 1)),
+            ip: Ipv4Addr::LOCALHOST,
+            udp_port: port,
+            tcp_port: 4662,
+            version: 8,
+        });
+        socks.push(sock);
+    }
+    let old_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let old = KadContact {
+        id: KadId(keyword.0 ^ 0xFF),
+        ip: Ipv4Addr::LOCALHOST,
+        udp_port: old_sock.local_addr().unwrap().port(),
+        tcp_port: 4662,
+        version: 5,
+    };
+    let log = Arc::new(Mutex::new(KadNodeLog::default()));
+    for (sock, c) in socks.into_iter().zip(contacts.clone()) {
+        tokio::spawn(kad_node(
+            c.id,
+            sock,
+            contacts.clone(),
+            keyword,
+            file,
+            log.clone(),
+        ));
+    }
+    let old_log = Arc::new(Mutex::new(KadNodeLog::default()));
+    tokio::spawn(kad_node(
+        old.id,
+        old_sock,
+        contacts.clone(),
+        keyword,
+        file,
+        old_log.clone(),
+    ));
+
+    let engine = Engine::start(config(&dir)).await.unwrap();
+    let mut all = contacts.clone();
+    all.push(old);
+    let added = engine
+        .import_nodes_dat(&kad::write_nodes_dat(&all))
+        .unwrap();
+    assert_eq!(added, 12, "the node without obfuscation is left out");
+    assert!(engine.import_nodes_dat(b"not a nodes.dat").is_err());
+
+    // Joins once enough nodes answer.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while engine.kad_status().state != crate::model::KadState::Connected {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Kad connects");
+
+    // Keyword search, with no eD2k server at all.
+    let id = engine
+        .search(SearchRequest {
+            text: "Aliados peligrosos".into(),
+            file_type: None,
+            min_size: None,
+            max_size: None,
+            extension: None,
+            global: false,
+            kad: true,
+        })
+        .unwrap();
+    let info = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let info = engine.search_info(id).unwrap();
+            if info.results.len() >= 2 {
+                return info;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Kad keyword results");
+    assert!(info.kad_running || info.kad_results >= 2);
+    assert!(
+        info.results
+            .iter()
+            .any(|r| r.name.contains("Senda de los Dragones"))
+    );
+
+    // Source search starts by itself when a download is added.
+    engine
+        .add_download(AddDownload::File {
+            hash: file_hash,
+            name: "libro.epub".into(),
+            size: 5_684_479,
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let found = log
+                .lock()
+                .unwrap()
+                .requests
+                .contains(&kad::op::SEARCH_SOURCE_REQ);
+            let sources = engine
+                .downloads()
+                .iter()
+                .find(|d| d.hash == file_hash)
+                .map_or(0, |d| d.sources);
+            if found && sources >= 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a Kad source is added to the download");
+
+    let log = log.lock().unwrap();
+    assert_eq!(
+        log.plain_datagrams, 0,
+        "everything sent to Kad is obfuscated"
+    );
+    assert!(log.requests.contains(&kad::op::SEARCH_KEY_REQ));
+    assert!(
+        !log.requests.contains(&kad::op::HELLO_REQ),
+        "client only: no hello"
+    );
+    let old_log = old_log.lock().unwrap();
+    assert_eq!(
+        old_log.plain_datagrams + old_log.requests.len(),
+        0,
+        "old node never contacted"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

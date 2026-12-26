@@ -12,6 +12,7 @@ axum.workspace = true
 bytes.workspace = true
 ed2k-proto = { workspace = true, features = ["serde"] }
 futures.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rustmule-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

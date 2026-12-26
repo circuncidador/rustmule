@@ -80,7 +80,11 @@ de una herramienta así:
 - Conexión a servidores eD2k **siempre ofuscada** (Diffie-Hellman + RC4, como
   eMule). El puerto ofuscado se averigua por UDP o se lee del `server.met`.
 - Búsquedas con filtros, divididas en palabras como eMule, en el servidor
-  conectado y **globales** en el resto de la lista (por UDP, solo cifradas).
+  conectado, **globales** en el resto de la lista (por UDP, solo cifradas) y en
+  la **red Kad**.
+- **Kad** solo como cliente y solo con nodos que admiten cifrado: busca por
+  palabras y encuentra fuentes para tus descargas sin depender de servidores.
+  Probado contra el Kad de aMule.
 - Cola de descargas, importación de `server.met`, fuentes conectadas por
   descarga y velocidades totales en la barra de estado.
 - **Descargas** desde otros clientes con conexiones **ofuscadas obligatorias**.
@@ -100,7 +104,8 @@ de una herramienta así:
 
 - Subidas (siguiente entrega). Hasta entonces rustmule no anuncia ni sirve
   ningún fichero: solo descarga.
-- Kad, ficheros comprimidos en tránsito, créditos.
+- Publicar en Kad, fuentes Kad que necesitan intermediario (*buddy*),
+  ficheros comprimidos en tránsito, créditos.
 - Login en la interfaz web: la web y la API solo escuchan en `127.0.0.1`.
 
 ## Capturas
@@ -406,6 +411,34 @@ Las carpetas compartidas extra tienen que estar montadas en el contenedor. No
 se aceptan carpetas del sistema ni ninguna que contenga la configuración o los
 temporales.
 
+### Red Kad
+
+Kad es la red sin servidores de eMule. Para entrar hace falta una lista
+inicial de nodos: en la página **Kad**, sube un `nodes.dat` o pega su URL (la
+descarga la hace rustmule, por la VPN si la usas, y solo acepta direcciones
+públicas). Después rustmule guarda los nodos que responden en
+`data/config/nodes.dat` y ya no hace falta volver a importarlo.
+
+Con Kad conectado, las búsquedas también preguntan a Kad (interruptor **Kad**
+en Buscar) y cada descarga busca fuentes en Kad al empezar y cada 20 minutos.
+
+Cómo protege tu privacidad:
+
+- **Solo como cliente.** rustmule no se presenta a la red (nunca envía *hello*),
+  así que nadie lo añade como nodo, le hace llegar búsquedas ajenas ni guarda
+  nada en él. Solo pregunta.
+- **Solo cifrado.** Habla únicamente con nodos que admiten el cifrado de Kad
+  (versión 6 o superior) y todo lo que envía va cifrado. Lo que llega sin
+  cifrar se descarta.
+- **Solo respuestas a lo que ha preguntado.** Cada respuesta tiene que
+  devolver la clave de verificación que rustmule le dio a ese nodo y coincidir
+  con una petición pendiente; lo demás se ignora.
+- **Identidad nueva en cada arranque**, y las fuentes pasan los mismos filtros
+  que las de los servidores (cifrado obligatorio, lista de IPs, baneos).
+
+Kad usa el puerto UDP de rustmule (`RUSTMULE_UDP_PORT`). Como solo pregunta,
+funciona aunque ese puerto no esté abierto en el router.
+
 ### Búsqueda global
 
 Como en eMule, cada búsqueda va al servidor al que estás conectado y, con el
@@ -455,6 +488,7 @@ la API no sirve líneas.
 | `RUSTMULE_ALLOW_PRIVATE_PEERS` | `false` | Permitir pares en LAN/loopback (solo para pruebas) |
 | `RUSTMULE_MAX_CONNECTIONS` | `40` | Conexiones salientes simultáneas |
 | `RUSTMULE_MAX_SESSIONS_PER_FILE` | `6` | Fuentes simultáneas por descarga |
+| `RUSTMULE_KAD` | `true` | Conectar a la red Kad (solo cliente, solo cifrado) |
 | `RUSTMULE_AUDIT_LOG` | `false` | Registro de auditoría (`audit.log` y página Registro) |
 | `RUSTMULE_AUDIT_VERBOSE` | `false` | Añadir el detalle de protocolo al registro |
 | `RUST_LOG` | `info` | Nivel de log de la consola de Docker (no afecta al registro de auditoría) |
@@ -486,6 +520,9 @@ de una red privada o de Tailscale.
 | GET · PUT | `/settings` | Ajustes editables, con bloqueos y límites · cambiar (solo los campos enviados) |
 | GET | `/security` | Estado de seguridad: túnel, puerto, contadores, baneos |
 | DELETE | `/security/bans/{ip}` | Retirar un baneo |
+| GET | `/kad` | Estado de Kad |
+| POST | `/kad/nodes` | Importar un `nodes.dat` (cuerpo binario) |
+| POST | `/kad/nodes/url` | Descargar e importar un `nodes.dat` (`{"url": "…"}`) |
 | GET | `/logs?after=<id>` | Líneas del registro de auditoría (vacío si está apagado) |
 | GET | `/logs/download` | `audit.log` completo (404 si está apagado) |
 | GET | `/ws` | WebSocket de eventos (`status`, `serversChanged`, `searchUpdated`, `downloadsChanged`, `logLine`, …) |
@@ -518,7 +555,8 @@ new-york). `components.json` está configurado, así que puedes añadir más con
 
 1. **Subidas** con la misma política: solo ficheros completos, ofuscadas, cola
    con límites, y créditos con identificación segura.
-2. **Red:** Kad 2.0 ofuscado.
+2. **Red:** publicar en Kad cuando haya subidas, y fuentes Kad detrás de
+   cortafuegos mediante intermediario.
 3. **Interfaz:** login, estadísticas y gráficas de velocidad, categorías.
 
 ## Contribuir
