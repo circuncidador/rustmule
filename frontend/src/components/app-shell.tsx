@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   FolderOpen,
+  Network,
   ScrollText,
   Moon,
   Search,
@@ -22,7 +23,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ConnectionControl } from '@/components/connection-control'
-import { api } from '@/lib/api'
+import { api, type KadState, type KadStatus } from '@/lib/api'
 import { securityLevel, useSecurity } from '@/lib/security'
 import { useLive } from '@/lib/events'
 import { formatBytes, formatNumber } from '@/lib/format'
@@ -32,6 +33,7 @@ import { cn } from '@/lib/utils'
 
 const NAV: { page: Page; label: string; icon: typeof Server }[] = [
   { page: 'servidores', label: 'Servidores', icon: Server },
+  { page: 'kad', label: 'Kad', icon: Network },
   { page: 'buscar', label: 'Buscar', icon: Search },
   { page: 'transferencias', label: 'Transferencias', icon: ArrowDownUp },
   { page: 'compartidos', label: 'Compartidos', icon: FolderOpen },
@@ -218,6 +220,7 @@ function StatusLine() {
     <>
       {server}
       <span className="ml-auto flex shrink-0 items-center gap-4">
+        <KadLine kad={status?.kad} />
         <Speeds down={status?.downloadSpeed ?? 0} up={status?.uploadSpeed ?? 0} />
         {c?.state === 'connected' ? (
           <span>
@@ -226,6 +229,26 @@ function StatusLine() {
         ) : null}
       </span>
     </>
+  )
+}
+
+const KAD_LABEL: Record<KadState, string> = {
+  disabled: 'desactivado',
+  noNodes: 'sin nodos',
+  connecting: 'conectando',
+  connected: 'conectado',
+}
+
+function KadLine({ kad }: { kad?: KadStatus }) {
+  if (!kad) return null
+  return (
+    <span
+      className={cn('flex items-center gap-1', kad.state === 'connected' && 'text-foreground')}
+      title={`${kad.responsive} nodos activos de ${kad.contacts} conocidos`}
+    >
+      <Network className="size-3.5" /> Kad: {KAD_LABEL[kad.state]}
+      {kad.state === 'connected' ? ` · ${formatNumber(kad.responsive)}` : ''}
+    </span>
   )
 }
 

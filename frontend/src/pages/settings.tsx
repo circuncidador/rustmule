@@ -235,6 +235,22 @@ function SettingsForm({ view }: { view: SettingsView }) {
 
       <Card>
         <CardHeader>
+          <CardTitle>Red Kad</CardTitle>
+          <CardDescription>La red sin servidores de eMule. Los nodos se importan en la página «Kad».</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <ToggleField
+            label="Conectar a Kad"
+            hint="Busca y encuentra fuentes en Kad, solo como cliente y solo con nodos que admiten cifrado. Usa el mismo puerto UDP."
+            checked={draft.kadEnabled}
+            onChange={(v) => set('kadEnabled', v)}
+            locked={locked('kadEnabled')}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle>Auditoría</CardTitle>
           <CardDescription>Registro de lo que hace rustmule, visible en la página «Registro».</CardDescription>
         </CardHeader>
