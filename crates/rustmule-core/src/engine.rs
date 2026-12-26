@@ -15,14 +15,14 @@ use crate::config::Config;
 use crate::downloads::DownloadManager;
 use crate::error::{EngineError, Result};
 use crate::model::{
-    AddDownload, ConnectionStatus, DownloadInfo, DownloadState, Event, HashingProgress,
+    AddDownload, ConnectionStatus, DownloadInfo, DownloadState, Event, HashingProgress, KadStatus,
     SearchEntry, SearchInfo, SearchRequest, SearchState, SecurityCounters, SecurityStatus,
     ServerInfo, ServerMessage, SharedFileInfo, Status, TunnelStatus,
 };
 use crate::netguard::NetGuard;
 use crate::settings::{self, FixedSettings, SETTINGS_FILE, Settings, SettingsUpdate, SettingsView};
 use crate::storage::Storage;
-use crate::{listener, persist, server_conn, shared};
+use crate::{kad, listener, persist, server_conn, shared};
 
 const MAX_SERVER_MESSAGES: usize = 200;
 const MAX_SEARCHES: usize = 20;
@@ -64,6 +64,8 @@ struct Inner {
     forwarded_port: AtomicU16,
     skipped_plain_sources: AtomicU64,
     tunnel_warned: AtomicBool,
+    /// Kad client.
+    kad: kad::Kad,
 }
 
 struct ConnHandle {
@@ -169,6 +171,22 @@ impl Engine {
         let downloads: Vec<DownloadInfo> =
             persist::load(&data_dir, persist::DOWNLOADS).unwrap_or_default();
 
+        // Kad: contacts saved last time, checked like any other address. The
+        // node ID is new every run: nothing ties two sessions together.
+        let kad_contacts: Vec<ed2k_proto::kad::KadContact> =
+            std::fs::read(data_dir.join(kad::NODES_FILE))
+                .ok()
+                .and_then(|b| ed2k_proto::kad::parse_nodes_dat(&b).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| guard.check(c.ip).is_ok())
+                .collect();
+        let kad = kad::Kad::new(
+            ed2k_proto::kad::KadId(rand::random()),
+            config.kad_enabled,
+            kad_contacts,
+        );
+
         let (events, _) = broadcast::channel(256);
         let (port_tx, _) = watch::channel(config.tcp_port);
         let tcp_port = AtomicU16::new(config.tcp_port);
@@ -193,6 +211,7 @@ impl Engine {
                 conn: Mutex::new(None),
                 events,
                 scan_running: AtomicBool::new(false),
+                kad,
             }),
         };
         engine.save_servers();
@@ -217,6 +236,7 @@ impl Engine {
         tokio::spawn(listener::run(engine.clone()));
         tokio::spawn(engine.clone().source_requery_loop());
         tokio::spawn(engine.clone().scheduler_loop());
+        tokio::spawn(kad::run(engine.clone()));
         engine.rescan_shared();
 
         if engine.config().auto_connect && !engine.state().servers.is_empty() {
@@ -397,6 +417,7 @@ impl Engine {
             // No uploads yet.
             upload_speed: 0,
             version: env!("CARGO_PKG_VERSION"),
+            kad: self.inner.kad.status(),
         }
     }
 
@@ -860,8 +881,12 @@ impl Engine {
         // works on its own.
         let local = self.send_now(ClientToServer::Search(query.clone()));
         let global = req.global && !self.global_search_targets(1).is_empty();
+        let kad = req.kad
+            && self.inner.kad.is_connected()
+            && !ed2k_proto::kad::keywords(&query.text).is_empty();
         if let Err(e) = local
             && !global
+            && !kad
         {
             return Err(e);
         }
@@ -881,6 +906,8 @@ impl Engine {
                     global_servers: 0,
                     global_skipped: 0,
                     global_running: global,
+                    kad_running: kad,
+                    kad_results: 0,
                 },
             );
             st.search_order.push_back(id);
@@ -898,10 +925,141 @@ impl Engine {
             state: SearchState::Running,
         });
         self.spawn_search_timeout(id);
+        if kad && !self.inner.kad.search_keyword(id, &query) {
+            self.on_kad_search_done(id);
+        }
         if global {
             tokio::spawn(crate::global_search::run(self.clone(), id, query));
         }
         Ok(id)
+    }
+
+    // -- Kad -----------------------------------------------------------------
+
+    pub(crate) fn kad(&self) -> &kad::Kad {
+        &self.inner.kad
+    }
+
+    /// Kad client summary.
+    pub fn kad_status(&self) -> KadStatus {
+        self.inner.kad.status()
+    }
+
+    /// Adds the contacts of a `nodes.dat` to the Kad client.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::InvalidInput`] when the file cannot be read as a
+    /// `nodes.dat` or holds no usable contact.
+    pub fn import_nodes_dat(&self, data: &[u8]) -> Result<usize> {
+        let contacts = ed2k_proto::kad::parse_nodes_dat(data)
+            .map_err(|e| EngineError::InvalidInput(format!("no es un nodes.dat válido: {e}")))?;
+        let total = contacts.len();
+        let usable: Vec<_> = contacts
+            .into_iter()
+            .filter(|c| c.supports_obfuscation() && self.guard().check(c.ip).is_ok())
+            .collect();
+        if usable.is_empty() {
+            return Err(EngineError::InvalidInput(format!(
+                "no se puede usar ninguno de los {total} contactos (los nodos Kad deben admitir cifrado)"
+            )));
+        }
+        let added = self.inner.kad.add_contacts(usable);
+        tracing::info!(total, added, "imported nodes.dat");
+        self.save_kad_nodes();
+        self.on_kad_status_changed();
+        Ok(added)
+    }
+
+    pub(crate) fn save_kad_nodes(&self) {
+        let data = ed2k_proto::kad::write_nodes_dat(&self.inner.kad.contacts_to_save());
+        let path = self.config().data_dir.join(kad::NODES_FILE);
+        tokio::task::spawn_blocking(move || {
+            let tmp = path.with_extension("dat.tmp");
+            let result = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, &path));
+            if let Err(e) = result {
+                tracing::warn!(error = %e, "could not save Kad contacts");
+            }
+        });
+    }
+
+    pub(crate) fn on_kad_status_changed(&self) {
+        self.emit(Event::KadChanged);
+        self.emit_status();
+    }
+
+    /// Active downloads, for periodic Kad source searches.
+    pub(crate) fn downloads_needing_sources(&self) -> Vec<(FileHash, u64)> {
+        self.state()
+            .downloads
+            .iter()
+            .filter(|d| matches!(d.state, DownloadState::Queued | DownloadState::Downloading))
+            .map(|d| (d.hash, d.size))
+            .collect()
+    }
+
+    pub(crate) fn on_kad_results(&self, id: u32, results: Vec<SearchResult>) {
+        let update = {
+            let mut st = self.state();
+            let Some(search) = st.searches.get_mut(&id) else {
+                return;
+            };
+            search.kad_results = search
+                .kad_results
+                .saturating_add(u32::try_from(results.len()).unwrap_or(u32::MAX));
+            merge_results(search, results);
+            (search.results.len(), search.state)
+        };
+        self.emit(Event::SearchUpdated {
+            id,
+            result_count: update.0,
+            state: update.1,
+        });
+    }
+
+    pub(crate) fn on_kad_search_done(&self, id: u32) {
+        let update = {
+            let mut st = self.state();
+            let Some(search) = st.searches.get_mut(&id) else {
+                return;
+            };
+            search.kad_running = false;
+            if !search.global_running {
+                search.state = SearchState::Finished;
+            }
+            (search.results.len(), search.state, search.kad_results)
+        };
+        tracing::info!(search = id, results = update.2, "Kad search finished");
+        self.emit(Event::SearchUpdated {
+            id,
+            result_count: update.0,
+            state: update.1,
+        });
+    }
+
+    pub(crate) fn on_kad_sources(&self, hash: FileHash, sources: Vec<ed2k_proto::kad::KadSource>) {
+        let found = sources.len();
+        let sources: Vec<Source> = sources
+            .into_iter()
+            .map(|s| Source {
+                client_id: ClientId::from_ip(s.ip),
+                port: s.tcp_port,
+                crypt: s.crypt,
+                user_hash: Some(s.user_hash),
+            })
+            .collect();
+        // Kad sources are HighID only, so no server is involved.
+        let none = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+        let (added, skipped) = self.inner.downloads.add_sources(self, &hash, sources, none);
+        tracing::info!(file = %hash, found, added, skipped, "sources from Kad");
+        if skipped > 0 {
+            self.inner
+                .skipped_plain_sources
+                .fetch_add(skipped as u64, Ordering::Relaxed);
+        }
+        if added > 0 {
+            self.emit(Event::DownloadsChanged);
+        }
     }
 
     /// Servers for a global search: the list without the connected one,
@@ -982,7 +1140,9 @@ impl Engine {
                 return;
             };
             search.global_running = false;
-            search.state = SearchState::Finished;
+            if !search.kad_running {
+                search.state = SearchState::Finished;
+            }
             (search.results.len(), search.state)
         };
         self.emit(Event::SearchUpdated {
@@ -1033,7 +1193,12 @@ impl Engine {
             let count = {
                 let mut st = engine.state();
                 match st.searches.get_mut(&id) {
-                    Some(s) if s.state == SearchState::Running => {
+                    // Global and Kad parts end on their own.
+                    Some(s)
+                        if s.state == SearchState::Running
+                            && !s.global_running
+                            && !s.kad_running =>
+                    {
                         s.state = SearchState::Finished;
                         Some(s.results.len())
                     }
@@ -1071,8 +1236,8 @@ impl Engine {
                 return;
             };
             merge_results(search, results);
-            // The global part may still be bringing results in.
-            if !search.global_running {
+            // The global and Kad parts may still be bringing results in.
+            if !search.global_running && !search.kad_running {
                 search.state = SearchState::Finished;
             }
             search.more_available = more_available;
@@ -1184,6 +1349,7 @@ impl Engine {
         self.save_downloads();
         self.emit(Event::DownloadsChanged);
         self.emit_status();
+        self.inner.kad.search_sources(info.hash, info.size, true);
         // Best effort: periodic requery covers the disconnected case.
         let _ = self.send_now(ClientToServer::GetSources {
             hash,
@@ -1509,6 +1675,10 @@ impl Engine {
             || after.announce_shared != before.announce_shared
         {
             self.rescan_shared();
+        }
+        if after.kad_enabled != before.kad_enabled {
+            self.inner.kad.set_enabled(after.kad_enabled);
+            self.on_kad_status_changed();
         }
         if !after.rotate_user_hash && self.inner.rotate_at_start {
             // Keep this session's identity from now on.
@@ -1880,6 +2050,7 @@ mod tests {
                 max_size: None,
                 extension: None,
                 global: false,
+                kad: false,
             })
             .unwrap_err();
         assert!(matches!(err, EngineError::NotConnected));

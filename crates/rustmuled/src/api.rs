@@ -42,6 +42,9 @@ pub(crate) fn router(
         .route("/status", get(status))
         .route("/servers", get(servers).post(add_server))
         .route("/servers/import", post(import_server_met))
+        .route("/kad", get(kad_status))
+        .route("/kad/nodes", post(import_nodes_dat))
+        .route("/kad/nodes/url", post(import_nodes_dat_url))
         .route("/servers/{id}", delete(remove_server))
         .route("/servers/{id}/connect", post(connect_to))
         .route("/connect", post(connect_best))
@@ -189,6 +192,32 @@ async fn add_server(
 #[derive(Serialize)]
 struct Imported {
     added: usize,
+}
+
+async fn kad_status(State(e): State<Engine>) -> Json<rustmule_core::model::KadStatus> {
+    Json(e.kad_status())
+}
+
+async fn import_nodes_dat(State(e): State<Engine>, body: Bytes) -> ApiResult<Json<Imported>> {
+    let added = e.import_nodes_dat(&body)?;
+    Ok(Json(Imported { added }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodesUrl {
+    url: String,
+}
+
+async fn import_nodes_dat_url(
+    State(e): State<Engine>,
+    Json(req): Json<NodesUrl>,
+) -> ApiResult<Json<Imported>> {
+    let data = crate::fetch::nodes_dat(&req.url)
+        .await
+        .map_err(|msg| ApiError(EngineError::InvalidInput(msg)))?;
+    let added = e.import_nodes_dat(&data)?;
+    Ok(Json(Imported { added }))
 }
 
 async fn import_server_met(State(e): State<Engine>, body: Bytes) -> ApiResult<Json<Imported>> {

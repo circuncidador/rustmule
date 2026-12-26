@@ -29,6 +29,36 @@ pub struct Status {
     pub upload_speed: u64,
     /// rustmule version (set by each release).
     pub version: &'static str,
+    /// Kad network.
+    pub kad: KadStatus,
+}
+
+/// Where the Kad client stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KadState {
+    /// Turned off in the settings.
+    Disabled,
+    /// No contacts: import a `nodes.dat`.
+    NoNodes,
+    /// Contacting nodes.
+    Connecting,
+    /// Enough nodes answer to search.
+    Connected,
+}
+
+/// Kad client summary.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KadStatus {
+    /// State.
+    pub state: KadState,
+    /// Contacts known.
+    pub contacts: usize,
+    /// Contacts that answered recently.
+    pub responsive: usize,
+    /// Lookups running.
+    pub lookups: usize,
 }
 
 /// Server connection state.
@@ -148,6 +178,9 @@ pub struct SearchRequest {
     /// Also ask the other servers in the list over UDP.
     #[serde(default = "yes")]
     pub global: bool,
+    /// Also search the Kad network.
+    #[serde(default = "yes")]
+    pub kad: bool,
 }
 
 fn yes() -> bool {
@@ -184,6 +217,10 @@ pub struct SearchInfo {
     pub global_skipped: u32,
     /// True while the global part is still running.
     pub global_running: bool,
+    /// True while the Kad part is still running.
+    pub kad_running: bool,
+    /// Results that came from Kad.
+    pub kad_results: u32,
 }
 
 /// A search result as shown to the user.
@@ -399,6 +436,8 @@ pub enum Event {
     SecurityChanged,
     /// Settings were changed.
     SettingsChanged,
+    /// The Kad client changed state or size.
+    KadChanged,
     /// Log line worth showing in the UI.
     #[serde(rename_all = "camelCase")]
     Log {

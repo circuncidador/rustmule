@@ -11,6 +11,7 @@ mod downloads;
 mod engine;
 mod error;
 mod global_search;
+mod kad;
 mod listener;
 pub mod model;
 mod netguard;
@@ -25,7 +26,7 @@ mod storage;
 pub use config::{Config, ObfuscationMode};
 pub use engine::Engine;
 pub use error::{EngineError, Result};
-pub use netguard::BanInfo;
+pub use netguard::{BanInfo, is_public_unicast};
 
 #[cfg(test)]
 mod e2e_tests;
