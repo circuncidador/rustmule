@@ -24,7 +24,19 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Long press on the icon: «Cambiar conexión». -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- This phone or a computer. Exported so the launcher shortcut can
+             open it; it only changes where the app connects, on a tap. -->
+        <activity
+            android:name=".SetupActivity"
+            android:exported="true"
+            android:label="@string/change_connection"
+            android:theme="@android:style/Theme.Material.Light" />
 
         <!-- Keeps rustmuled running with the screen off: downloads and
              uploads go on, with a notification while it runs. -->

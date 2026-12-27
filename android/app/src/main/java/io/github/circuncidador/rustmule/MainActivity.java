@@ -3,6 +3,7 @@ package io.github.circuncidador.rustmule;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -25,8 +26,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * Shows the same web UI as the Docker image, bundled in the APK, and points
- * it at the rustmuled the service runs on this phone.
+ * Local mode: shows the same web UI as the Docker image, bundled in the APK,
+ * and points it at the rustmuled the service runs on this phone.
+ *
+ * Remote mode: opens the web interface of a rustmule on a computer, as a
+ * browser would. Nothing runs on the phone and the page gets no bridge.
  */
 public class MainActivity extends Activity {
     private static final String START_URL = RustmuleService.WEB_ORIGIN + "/web/index.html";
@@ -37,6 +41,8 @@ public class MainActivity extends Activity {
     private int loadedPort;
     private ValueCallback<Uri[]> pendingUpload;
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** Base URL of the computer's rustmule, or null in local mode. */
+    private String remote;
 
     /** What the page reads to find the API (see frontend/src/lib/api.ts). */
     public static class Bridge {
@@ -55,12 +61,33 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        String mode = Connection.mode(this);
+        if (mode == null) {
+            startActivity(new Intent(this, SetupActivity.class));
+            finish();
+            return;
+        }
+        if (Connection.REMOTE.equals(mode)) {
+            remote = Connection.remoteUrl(this);
+            createWebView(false);
+            loading("Conectando con " + remote + "…");
+            waitForRemote();
+            return;
+        }
+
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 0);
         }
         startForegroundService(new Intent(this, RustmuleService.class));
+        createWebView(true);
+        loading("Arrancando rustmule…");
+        waitForBackend(0);
+    }
 
+    /** The WebView; with the bridge and the bundled UI only in local mode. */
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    private void createWebView(final boolean local) {
         // The web UI is served from the APK's assets under a https origin.
         final WebViewAssetLoader assets = new WebViewAssetLoader.Builder()
                 .addPathHandler("/web/", new WebViewAssetLoader.AssetsPathHandler(this))
@@ -72,20 +99,25 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        // The page (https, local assets) talks to http://127.0.0.1.
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        web.addJavascriptInterface(new Bridge(), "rustmuleAndroid");
+        if (local) {
+            // The page (https, local assets) talks to http://127.0.0.1.
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            // Never for a remote page: the bridge hands out this phone's token.
+            web.addJavascriptInterface(new Bridge(), "rustmuleAndroid");
+        }
 
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return assets.shouldInterceptRequest(request.getUrl());
+                return local ? assets.shouldInterceptRequest(request.getUrl()) : null;
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
-                if ("appassets.androidplatform.net".equals(url.getHost())) {
+                String host = url.getHost();
+                if (local ? "appassets.androidplatform.net".equals(host)
+                        : host != null && host.equals(Uri.parse(remote).getHost())) {
                     return false;
                 }
                 // Anything else (links in the README, ed2k pages…) opens outside.
@@ -117,13 +149,61 @@ public class MainActivity extends Activity {
             }
         });
 
+        setContentView(web);
+    }
+
+    private void loading(String message) {
         web.loadData(
-                "<html><body style='font-family:sans-serif;display:flex;height:100vh;margin:0;"
-                        + "align-items:center;justify-content:center;color:#555'>Arrancando rustmule…</body></html>",
+                "<html><body style='font-family:sans-serif;display:flex;height:100vh;margin:0;padding:1em;"
+                        + "align-items:center;justify-content:center;text-align:center;color:#555'>"
+                        + android.text.Html.escapeHtml(message) + "</body></html>",
                 "text/html; charset=utf-8",
                 "utf-8");
-        setContentView(web);
-        waitForBackend(0);
+    }
+
+    /** Opens the computer's rustmule once it answers; offers to retry or to
+     *  change the address if it does not. A 401 counts as an answer: the page
+     *  asks for the password itself. */
+    private void waitForRemote() {
+        final String base = remote;
+        new Thread(() -> {
+            boolean up = false;
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(base + "/api/health").openConnection();
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(4000);
+                int code = c.getResponseCode();
+                up = code == 200 || code == 401;
+                c.disconnect();
+            } catch (Exception ignored) {
+                // Not reachable.
+            }
+            final boolean ready = up;
+            main.post(() -> {
+                if (isFinishing()) {
+                    return;
+                }
+                if (ready) {
+                    web.loadUrl(base + "/");
+                    return;
+                }
+                loading("No se puede conectar con " + base);
+                new AlertDialog.Builder(this)
+                        .setTitle("No se puede conectar")
+                        .setMessage("No responde " + base + ".\n\nComprueba que en el ordenador está abierto "
+                                + "«rustmule para el móvil» y que el móvil está en la misma wifi.")
+                        .setPositiveButton("Reintentar", (d, w) -> {
+                            loading("Conectando con " + base + "…");
+                            waitForRemote();
+                        })
+                        .setNegativeButton("Cambiar conexión", (d, w) -> {
+                            startActivity(new Intent(this, SetupActivity.class));
+                            finish();
+                        })
+                        .setCancelable(false)
+                        .show();
+            });
+        }, "rustmule-remote").start();
     }
 
     /** Loads the UI once rustmuled answers (up to about 30 s). */
@@ -176,7 +256,7 @@ public class MainActivity extends Activity {
         super.onResume();
         // Closed from the notification, or restarted on another port: start
         // it again if needed and reload the page against the new one.
-        if (loadedPort != 0 && RustmuleService.apiPort != loadedPort) {
+        if (remote == null && loadedPort != 0 && RustmuleService.apiPort != loadedPort) {
             loadedPort = 0;
             startForegroundService(new Intent(this, RustmuleService.class));
             waitForBackend(0);

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Plain HTTP only to rustmuled on this same phone. -->
+<!-- Plain HTTP is needed for rustmuled on this phone (127.0.0.1) and for a
+     rustmule on a computer at home (an address the user types, like
+     http://192.168.1.20:18080, which cannot be listed here). The app only
+     loads its own assets, 127.0.0.1 or that address; links to anything else
+     open in the browser. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
