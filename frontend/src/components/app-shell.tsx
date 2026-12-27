@@ -6,6 +6,7 @@ import {
   ArrowUp,
   FolderOpen,
   History,
+  Menu,
   Network,
   ScrollText,
   Moon,
@@ -23,6 +24,12 @@ import {
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ConnectionControl } from '@/components/connection-control'
 import { api, type KadState, type KadStatus } from '@/lib/api'
@@ -71,7 +78,7 @@ export function AppShell({
     <div className="flex h-svh overflow-hidden">
       <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border hidden w-56 shrink-0 flex-col border-r md:flex">
         <div className="flex h-14 items-center gap-2.5 px-3">
-          <img src="/logo-head.png" alt="" className="size-10 shrink-0" width={40} height={40} />
+          <img src="logo-head.png" alt="" className="size-10 shrink-0" width={40} height={40} />
           <div className="leading-tight">
             <div className="font-semibold">rustmule</div>
             <div className="text-muted-foreground text-xs">cliente eD2k</div>
@@ -118,22 +125,38 @@ export function AppShell({
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
-          <nav className="flex gap-1 md:hidden">
-            {nav.map(({ page: p, label, icon: Icon }) => (
-              <Button
-                key={p}
-                size="icon-sm"
-                variant={page === p ? 'secondary' : 'ghost'}
-                onClick={() => onNavigate(p)}
-                aria-label={label}
-              >
-                <Icon />
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-2 sm:gap-3 sm:px-4">
+          {/* Phones: one menu instead of the sidebar. */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" className="shrink-0 gap-1.5 px-2 md:hidden" aria-label="Menú">
+                <Menu />
+                <img src="logo-head.png" alt="" className="size-6" width={24} height={24} />
+                <span className="max-w-28 truncate">{NAV.find((n) => n.page === page)?.label}</span>
               </Button>
-            ))}
-          </nav>
-          <ConnectionControl />
-          <div className="ml-auto flex items-center gap-2">
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-56">
+              {nav.map(({ page: p, label, icon: Icon }) => (
+                <DropdownMenuItem
+                  key={p}
+                  onClick={() => onNavigate(p)}
+                  className={cn(page === p && 'bg-accent font-medium')}
+                >
+                  <Icon /> <span className="flex-1">{label}</span>
+                  {counts[p] ? <span className="text-muted-foreground tabular text-xs">{counts[p]}</span> : null}
+                </DropdownMenuItem>
+              ))}
+              {status?.version ? (
+                <div className="text-muted-foreground border-t px-2 pt-2 pb-1 text-xs">
+                  Nick: {status.nickname} · v{status.version}
+                </div>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <div className="min-w-0">
+            <ConnectionControl />
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
             {status?.hashing ? (
               <Badge variant="secondary" className="hidden max-w-64 lg:inline-flex">
                 <span className="truncate">
@@ -165,7 +188,7 @@ export function AppShell({
 
         <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
 
-        <footer className="text-muted-foreground flex h-8 shrink-0 items-center gap-4 border-t px-4 text-xs">
+        <footer className="text-muted-foreground flex h-8 shrink-0 items-center gap-3 border-t px-2 text-xs sm:gap-4 sm:px-4">
           <StatusLine />
         </footer>
       </div>
@@ -223,11 +246,13 @@ function StatusLine() {
   return (
     <>
       {server}
-      <span className="ml-auto flex shrink-0 items-center gap-4">
-        <KadLine kad={status?.kad} />
+      <span className="ml-auto flex shrink-0 items-center gap-3 sm:gap-4">
+        <span className="hidden sm:inline">
+          <KadLine kad={status?.kad} />
+        </span>
         <Speeds down={status?.downloadSpeed ?? 0} up={status?.uploadSpeed ?? 0} />
         {c?.state === 'connected' ? (
-          <span>
+          <span className="hidden lg:inline">
             {c.obfuscated ? 'Cifrado · ' : 'Sin cifrar · '}ID {c.clientId} ({c.lowId ? 'LowID' : 'HighID'})
           </span>
         ) : null}
