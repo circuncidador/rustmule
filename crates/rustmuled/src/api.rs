@@ -36,6 +36,7 @@ pub(crate) fn router(
     engine: Engine,
     audit: Audit,
     cors_origin: Option<&str>,
+    api_token: Option<String>,
 ) -> anyhow::Result<Router> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -76,9 +77,11 @@ pub(crate) fn router(
         .layer(Extension(audit))
         .with_state(engine);
 
+    let token = ApiToken(api_token.filter(|t| !t.is_empty()).map(Into::into));
     let mut app = Router::new()
         .nest("/api", api)
         .layer(middleware::from_fn(local_only))
+        .layer(Extension(token))
         .layer(TraceLayer::new_for_http());
 
     if let Some(origin) = cors_origin {
@@ -126,15 +129,53 @@ fn is_local(ip: IpAddr) -> bool {
 /// from a public address and is rejected.
 async fn local_only(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(token): Extension<ApiToken>,
     req: Request,
     next: Next,
 ) -> Response {
-    if is_local(peer.ip()) {
-        next.run(req).await
-    } else {
+    if !is_local(peer.ip()) {
         tracing::warn!(%peer, "refused API request from a public address");
-        (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response()
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response();
     }
+    if let Some(expected) = &token.0
+        && !request_has_token(&req, expected)
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+/// Optional secret every API request must carry (`RUSTMULE_API_TOKEN`).
+/// Unset in Docker. The Android app sets a random one on every start, since
+/// any other app on the phone can reach 127.0.0.1.
+#[derive(Clone)]
+struct ApiToken(Option<std::sync::Arc<str>>);
+
+/// `Authorization: Bearer <token>`, or `?token=<token>` where a header cannot
+/// be set (WebSocket, download links).
+fn request_has_token(req: &Request, expected: &str) -> bool {
+    let header = req
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let query = req
+        .uri()
+        .query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")));
+    header
+        .into_iter()
+        .chain(query)
+        .any(|given| same(given.as_bytes(), expected.as_bytes()))
+}
+
+/// Compares without leaking where the first difference is.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 // -- errors ----------------------------------------------------------------
@@ -593,5 +634,36 @@ mod tests {
         ] {
             assert!(!is_local(bad.parse().unwrap()), "{bad}");
         }
+    }
+
+    #[test]
+    fn api_token_by_header_or_query_only() {
+        let req = |uri: &str, auth: Option<&str>| {
+            let mut b = axum::http::Request::builder().uri(uri);
+            if let Some(a) = auth {
+                b = b.header(axum::http::header::AUTHORIZATION, a);
+            }
+            b.body(axum::body::Body::empty()).unwrap()
+        };
+        let t = "a1b2c3d4";
+        assert!(request_has_token(
+            &req("/api/status", Some("Bearer a1b2c3d4")),
+            t
+        ));
+        assert!(request_has_token(&req("/api/ws?token=a1b2c3d4", None), t));
+        assert!(request_has_token(
+            &req("/api/logs/download?x=1&token=a1b2c3d4", None),
+            t
+        ));
+        assert!(!request_has_token(&req("/api/status", None), t));
+        assert!(!request_has_token(
+            &req("/api/status", Some("Bearer a1b2c3d")),
+            t
+        ));
+        assert!(!request_has_token(
+            &req("/api/status?token=a1b2c3d4x", None),
+            t
+        ));
+        assert!(!request_has_token(&req("/api/status", Some("a1b2c3d4")), t));
     }
 }

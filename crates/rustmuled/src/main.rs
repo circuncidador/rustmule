@@ -41,6 +41,8 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .context("RUSTMULE_API_ADDR must be an address like 0.0.0.0:8080")?;
     let cors_origin = std::env::var("RUSTMULE_CORS_ORIGIN").ok();
+    // Only the Android app sets it; see api::ApiToken.
+    let api_token = std::env::var("RUSTMULE_API_TOKEN").ok();
 
     tracing::info!(?config, %api_addr, "starting rustmule");
     check_writable(&config.data_dir);
@@ -51,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
     let current = engine.settings().values;
     audit.configure(current.audit_log, current.audit_verbose);
 
-    let app = api::router(engine.clone(), audit, cors_origin.as_deref())?;
+    let app = api::router(engine.clone(), audit, cors_origin.as_deref(), api_token)?;
     let listener = tokio::net::TcpListener::bind(api_addr)
         .await
         .with_context(|| format!("cannot bind API to {api_addr}"))?;

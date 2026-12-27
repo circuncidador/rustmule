@@ -61,6 +61,22 @@ fn check_url(url: &Url) -> Result<(), String> {
     }
 }
 
+/// Root certificates: the system's, except on Android, where they are not
+/// reachable from a plain process and Mozilla's bundled list is used.
+#[cfg(not(target_os = "android"))]
+fn with_root_certs(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    b
+}
+
+#[cfg(target_os = "android")]
+fn with_root_certs(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    b.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|c| reqwest::Certificate::from_der(c).ok()),
+    )
+}
+
 /// An error and its causes, so the user sees why it failed and not just
 /// reqwest's generic "builder error" or "error sending request".
 fn chain(e: &dyn std::error::Error) -> String {
@@ -78,7 +94,7 @@ fn chain(e: &dyn std::error::Error) -> String {
 pub(crate) async fn nodes_dat(raw: &str) -> Result<Vec<u8>, String> {
     let url = Url::parse(raw.trim()).map_err(|e| format!("URL no válida: {e}"))?;
     check_url(&url)?;
-    let client = reqwest::Client::builder()
+    let client = with_root_certs(reqwest::Client::builder())
         .dns_resolver(Arc::new(PublicOnly))
         .redirect(redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= MAX_REDIRECTS {
