@@ -114,6 +114,8 @@ de una herramienta así:
   preparado.
 - Registro de auditoría opcional con ventana en vivo, página de
   Configuración, borrado seguro de compartidos desde la web.
+- **Web adaptada al móvil** (menú desplegable y tablas compactas) y **app
+  para Android** con rustmule completo dentro.
 
 **Todavía no** (ver [Hoja de ruta](#hoja-de-ruta)):
 
@@ -124,16 +126,31 @@ de una herramienta así:
 
 ## Capturas
 
-| Buscar (local y global) | Seguridad |
+| Transferencias | Buscar, con valoraciones e información adicional |
 |---|---|
-| <img src="docs/screenshots/buscar.png" alt="Búsqueda" width="420"> | <img src="docs/screenshots/seguridad.png" alt="Panel de seguridad" width="420"> |
+| <img src="docs/screenshots/transferencias.png" alt="Transferencias con limpiar completadas y comentarios" width="420"> | <img src="docs/screenshots/buscar.png" alt="Resultados de búsqueda con valoraciones" width="420"> |
 
-| Transferencias | Registro de auditoría |
+| Información de un resultado | Comentarios y valoración |
 |---|---|
-| <img src="docs/screenshots/transferencias.png" alt="Transferencias" width="420"> | <img src="docs/screenshots/registro.png" alt="Registro en vivo" width="420"> |
+| <img src="docs/screenshots/informacion.png" alt="Información adicional de un resultado" width="420"> | <img src="docs/screenshots/comentarios.png" alt="Ventana de comentarios" width="420"> |
 
-Las capturas están hechas contra el servidor de pruebas incluido
-(`scripts/fake_server.py`) y un aMule local, no contra la red real.
+| Subidas y cola de espera | Histórico |
+|---|---|
+| <img src="docs/screenshots/subidas.png" alt="Subidas en curso y cola" width="420"> | <img src="docs/screenshots/historico.png" alt="Histórico de descargas" width="420"> |
+
+| Seguridad | Registro de auditoría |
+|---|---|
+| <img src="docs/screenshots/seguridad.png" alt="Panel de seguridad" width="420"> | <img src="docs/screenshots/registro.png" alt="Registro en vivo" width="420"> |
+
+En el móvil (la web y la app de Android):
+
+| Transferencias | Menú | Buscar |
+|---|---|---|
+| <img src="docs/screenshots/movil-transferencias.png" alt="Transferencias en el móvil" width="230"> | <img src="docs/screenshots/movil-menu.png" alt="Menú en el móvil" width="230"> | <img src="docs/screenshots/movil-buscar.png" alt="Buscar en el móvil" width="230"> |
+
+Las capturas están hechas con tres rustmule de verdad en local (uno que
+comparte y sube, otro que descarga y un tercero esperando en la cola) y el
+servidor de pruebas incluido (`scripts/fake_server.py`), no contra la red real.
 
 ## Seguridad
 
@@ -379,6 +396,31 @@ necesita el Docker ni otro ordenador.
   almacenamiento privado de la app.
 - La API solo escucha en el propio móvil y pide un token nuevo en cada
   arranque, para que ninguna otra app instalada pueda manejar rustmule.
+
+### Después de instalarla
+
+No hay que configurar nada técnico (ni VPN, ni puertos, ni variables): la app
+pone las carpetas, el puerto de la API y el token. Solo:
+
+1. **Permite la instalación** desde el navegador con el que bajaste la APK
+   (Android lo pide la primera vez).
+2. **Permite las notificaciones** al abrirla (Android 13 o superior): esa
+   notificación es la que mantiene rustmule vivo en segundo plano y la que
+   tiene el botón **Salir**.
+3. **Quita la optimización de batería**: *Ajustes → Aplicaciones → rustmule →
+   Batería → Sin restricciones*. Sin esto, algunos fabricantes (Xiaomi,
+   Samsung, Huawei, OnePlus…) cortan las descargas al apagar la pantalla.
+4. Dentro de rustmule, lo mismo que en Docker: importa un `server.met` o
+   añade un servidor en **Servidores**, pulsa **Descargar e importar** en
+   **Kad** (la URL ya viene puesta), conéctate y, si quieres, activa
+   **Conectar al arrancar** en Configuración. Revisa también el **límite de
+   subida** si te preocupan los datos.
+
+No hay opción de «solo wifi»: con datos móviles consume lo que descargue y
+suba. Desde Android 11 algunos gestores de archivos no muestran la carpeta
+`Android/data`; por USB se ve siempre.
+
+### Compilación
 
 También se compila en cada PR que toca el código (artefacto `rustmule-apk` en
 la pestaña Actions) y a mano desde *Actions → Android → Run workflow*.
@@ -672,6 +714,8 @@ new-york). `components.json` está configurado, así que puedes añadir más con
 1. **Créditos** con identificación segura, para premiar a quien te sube.
 2. **Red:** fuentes Kad detrás de cortafuegos mediante intermediario.
 3. **Interfaz:** login, estadísticas y gráficas de velocidad, categorías.
+4. **Android:** más arquitecturas (32 bits, x86_64), opción de «solo wifi» y
+   pedir la exención de batería desde la propia app.
 
 ## Contribuir
 
