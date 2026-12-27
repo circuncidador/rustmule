@@ -117,10 +117,12 @@ export function SecurityPage() {
             <StatusCard
               icon={EyeOff}
               title="Compartidos"
-              ok={!s.announceShared}
-              value={s.announceShared ? 'Anunciados' : 'No anunciados'}
+              ok
+              value={s.shareFiles ? 'Se comparten' : 'No se comparten'}
             >
-              Nadie puede ver tu lista de ficheros. Lo que bajas no se publica ni se sirve a medias.
+              {s.shareFiles
+                ? 'Se anuncian tus archivos completos y se sirven solo por conexiones cifradas. Nadie puede ver tu lista completa y lo que estás bajando no se comparte.'
+                : 'No se anuncia ni se sirve nada. Nadie puede ver tu lista de ficheros.'}
             </StatusCard>
 
             <StatusCard icon={FolderLock} title="Confinamiento en disco" ok value="Activo">

@@ -51,7 +51,7 @@ export function SharedPage() {
     <div className="space-y-6 p-4 md:p-6">
       <PageHeader
         title="Compartidos"
-        description={`${shared.data?.length ?? 0} archivos · ${formatBytes(total)} en incoming y RUSTMULE_SHARED_DIRS. No se anuncian al servidor ni se sirven hasta que lleguen las subidas.`}
+        description={`${shared.data?.length ?? 0} ${shared.data?.length === 1 ? 'archivo' : 'archivos'} · ${formatBytes(total)} en incoming y las carpetas compartidas. Se anuncian al servidor y en Kad, y se sirven por conexiones cifradas (en «Subidas» ves quién los baja).`}
         actions={
           <>
             <Input
@@ -94,6 +94,7 @@ export function SharedPage() {
               <TableRow>
                 <TableHead className="pl-4">Nombre</TableHead>
                 <TableHead className="text-right">Tamaño</TableHead>
+                <TableHead className="text-right">Subido</TableHead>
                 <TableHead>Hash eD2k</TableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
@@ -110,6 +111,12 @@ export function SharedPage() {
                     </div>
                   </TableCell>
                   <TableCell className="tabular text-right">{formatBytes(f.size)}</TableCell>
+                  <TableCell
+                    className="tabular text-right"
+                    title={`${f.requests} ${f.requests === 1 ? 'petición' : 'peticiones'} desde que arrancó rustmule`}
+                  >
+                    {f.uploaded > 0 ? formatBytes(f.uploaded) : <span className="text-muted-foreground">—</span>}
+                  </TableCell>
                   <TableCell className="text-muted-foreground font-mono text-xs">{f.hash}</TableCell>
                   <TableCell className="pr-4">
                     <div className="flex justify-end gap-1">
