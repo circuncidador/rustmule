@@ -35,10 +35,13 @@ const STATE: Record<KadState, { label: string; tone: 'success' | 'warning' | 'se
   },
 }
 
+/** The nodes.dat that aMule offers by default. */
+const DEFAULT_NODES_URL = 'https://upd.emule-security.org/nodes.dat'
+
 export function KadPage() {
   const kad = useQuery({ queryKey: ['kad'], queryFn: api.kad, refetchInterval: 5000 })
   const fileInput = useRef<HTMLInputElement>(null)
-  const [url, setUrl] = useState('')
+  const [url, setUrl] = useState(DEFAULT_NODES_URL)
 
   const onImported = (r: { added: number }) =>
     toast.success(r.added === 1 ? '1 nodo nuevo importado' : `${formatNumber(r.added)} nodos nuevos importados`)
@@ -51,7 +54,7 @@ export function KadPage() {
     mutationFn: (u: string) => api.importNodesDatUrl(u),
     onSuccess: (r) => {
       onImported(r)
-      setUrl('')
+      setUrl(DEFAULT_NODES_URL)
     },
     onError: toastError,
   })
