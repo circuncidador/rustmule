@@ -8,7 +8,8 @@
 //!
 //! A peer whose user hash matches one of our sources (it kept us in its
 //! queue, or answered a callback) is handed to the download session. Anyone
-//! else is told we have no files and shown nothing.
+//! else goes to the uploader, which serves our shared files to encrypted
+//! clients and never lists them.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ed2k_proto::codec::Ed2kCodec;
-use ed2k_proto::peer::{self, PeerMessage};
+use ed2k_proto::peer::PeerMessage;
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -29,11 +30,9 @@ use crate::engine::Engine;
 use crate::peer_session::{self, PEER_MAX_PACKET, PeerConn};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HANDSHAKES: usize = 64;
 /// Incoming connections alive at once, from all addresses together.
 const MAX_INCOMING: usize = 128;
-const MAX_IDLE_MESSAGES: u32 = 20;
 const REBIND_RETRY: Duration = Duration::from_secs(30);
 
 pub(crate) async fn run(engine: Engine) {
@@ -186,28 +185,5 @@ async fn handle_peer(
             crate::downloads::Outcome::Failed("ip mismatch".into()),
         );
     }
-    serve_nothing(conn).await;
-}
-
-/// A peer that wants something from us. We do not upload yet and never list
-/// our files: answer politely, then hang up.
-async fn serve_nothing(mut conn: PeerConn) {
-    for _ in 0..MAX_IDLE_MESSAGES {
-        let Ok(Some(Ok(pkt))) = tokio::time::timeout(IDLE_TIMEOUT, conn.next()).await else {
-            return;
-        };
-        let reply = match PeerMessage::from_packet(&pkt) {
-            Ok(PeerMessage::AskSharedFiles) => Some(peer::ask_shared_denied()),
-            Ok(PeerMessage::FileRequest(h) | PeerMessage::UploadRequest(h)) => {
-                Some(peer::file_not_found(&h))
-            }
-            Ok(_) => None,
-            Err(_) => return,
-        };
-        if let Some(r) = reply
-            && conn.send(r).await.is_err()
-        {
-            return;
-        }
-    }
+    crate::upload::serve_incoming(engine, conn, hello, ip).await;
 }

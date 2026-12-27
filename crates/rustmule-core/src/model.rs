@@ -47,6 +47,74 @@ pub enum KadState {
     Connected,
 }
 
+/// State of an upload slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UploadState {
+    /// Calling the client back to give it the slot.
+    Connecting,
+    /// Sending data.
+    Uploading,
+}
+
+/// A client downloading from us.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadInfo {
+    /// Slot ID.
+    pub id: u64,
+    /// The client's nickname (untrusted text).
+    pub peer: String,
+    /// File it is getting.
+    pub file_name: String,
+    /// File hash.
+    pub file_hash: FileHash,
+    /// Slot state.
+    pub state: UploadState,
+    /// Bytes sent in this slot.
+    pub sent: u64,
+    /// Current speed, bytes per second.
+    pub speed: u64,
+    /// Seconds since the slot was given.
+    pub seconds: u64,
+}
+
+/// A client waiting for a slot.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedUpload {
+    /// Position, 1-based.
+    pub rank: usize,
+    /// The client's nickname (untrusted text).
+    pub peer: String,
+    /// File it wants.
+    pub file_name: String,
+    /// File hash.
+    pub file_hash: FileHash,
+    /// Seconds waiting.
+    pub waiting: u64,
+    /// We can call it back when its turn comes (HighID, obfuscation).
+    pub reachable: bool,
+}
+
+/// What `GET /api/uploads` returns.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadsView {
+    /// Sharing is on.
+    pub sharing: bool,
+    /// Upload slots.
+    pub slots: usize,
+    /// Upload limit, KiB/s (0 = none).
+    pub limit_kbps: u32,
+    /// Bytes uploaded since rustmule started.
+    pub total_uploaded: u64,
+    /// Clients downloading from us.
+    pub active: Vec<UploadInfo>,
+    /// Clients waiting.
+    pub queue: Vec<QueuedUpload>,
+}
+
 /// Kad client summary.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +393,10 @@ pub struct SharedFileInfo {
     pub size: u64,
     /// `ed2k://` link.
     pub link: String,
+    /// Bytes uploaded from this file since rustmule started.
+    pub uploaded: u64,
+    /// Upload requests for this file since rustmule started.
+    pub requests: u64,
 }
 
 /// Body for adding a download.
@@ -361,8 +433,8 @@ pub struct SecurityStatus {
     pub forwarded_port: Option<u16>,
     /// A new user hash is generated on every start.
     pub rotate_user_hash: bool,
-    /// Completed files are published to the server.
-    pub announce_shared: bool,
+    /// Completed files are shared (announced and served).
+    pub share_files: bool,
     /// Ranges loaded from ipfilter.dat.
     pub ipfilter_ranges: usize,
     /// Active bans.
@@ -438,6 +510,8 @@ pub enum Event {
     SettingsChanged,
     /// The Kad client changed state or size.
     KadChanged,
+    /// Uploads or the upload queue changed.
+    UploadsChanged,
     /// Log line worth showing in the UI.
     #[serde(rename_all = "camelCase")]
     Log {

@@ -1,8 +1,11 @@
-//! Kad client: joins the network, finds keywords and sources.
+//! Kad client: joins the network, finds keywords and sources, and publishes
+//! what we share.
 //!
 //! Client-only by design: rustmule never introduces itself with a hello, so
 //! no node adds it to its routing table, routes searches through it or
-//! stores anything on it. It only asks.
+//! stores anything on it. It asks, and while sharing is on and our TCP port
+//! is reachable it stores on the closest nodes that it has each shared file
+//! (as a source) and under which keywords it can be found, like eMule.
 //!
 //! Privacy and safety rules, enforced here:
 //! - Only nodes that support obfuscation (Kad version 6+) are used, and
@@ -61,6 +64,18 @@ const RESPONSIVE_WINDOW: Duration = Duration::from_secs(30 * 60);
 const CONNECTED_MIN: usize = 5;
 /// Datagrams sent per tick at most.
 const MAX_SENDS_PER_TICK: usize = 30;
+/// Sources are published again after this (eMule: 5 h).
+const REPUBLISH_SOURCES: Duration = Duration::from_secs(5 * 60 * 60);
+/// Keywords are published again after this (eMule: 24 h).
+const REPUBLISH_KEYWORDS: Duration = Duration::from_secs(24 * 60 * 60);
+/// Publishing lookups running at once.
+const MAX_PUBLISH_LOOKUPS: usize = 2;
+/// A publish lookup ends after this…
+const PUBLISH_LOOKUP_LIFETIME: Duration = Duration::from_secs(60);
+/// …or once this many nodes stored it (eMule's `SEARCHSTORE*_TOTAL`).
+const PUBLISH_NODES: usize = 10;
+/// Files published under one keyword (eMule's limit).
+const MAX_FILES_PER_KEYWORD: usize = 150;
 /// Name of our saved contacts, in the data folder.
 pub(crate) const NODES_FILE: &str = "nodes.dat";
 /// Contacts written to it.
@@ -80,6 +95,27 @@ enum Purpose {
     Keyword { search: u32, packet: Vec<u8> },
     /// Sources for a download.
     Source { hash: FileHash, packet: Vec<u8> },
+    /// Store our source or keyword entries on the closest nodes.
+    Publish {
+        what: Published,
+        packets: Vec<Vec<u8>>,
+    },
+}
+
+/// What a publish lookup stores.
+#[derive(Clone, PartialEq, Eq)]
+enum Published {
+    Source(FileHash),
+    Keyword(String),
+}
+
+/// What we may publish, from the engine: only while sharing is on and our
+/// TCP port is reachable.
+pub(crate) struct Publishing {
+    pub(crate) files: Vec<kad::PublishedFile>,
+    pub(crate) user_hash: [u8; 16],
+    pub(crate) tcp_port: u16,
+    pub(crate) crypt: u8,
 }
 
 struct Lookup {
@@ -114,8 +150,17 @@ impl Lookup {
     fn lifetime(&self) -> Duration {
         match self.purpose {
             Purpose::Node => NODE_LOOKUP_LIFETIME,
+            Purpose::Publish { .. } => PUBLISH_LOOKUP_LIFETIME,
             _ => VALUE_LOOKUP_LIFETIME,
         }
+    }
+
+    fn finished(&self) -> bool {
+        let enough = match self.purpose {
+            Purpose::Publish { .. } => PUBLISH_NODES,
+            _ => MAX_RESULTS,
+        };
+        self.started.elapsed() > self.lifetime() || self.answers.len() >= enough
     }
 
     fn in_flight(&self) -> usize {
@@ -140,6 +185,8 @@ pub(crate) enum Delivery {
     Keyword(u32, Vec<SearchResult>),
     KeywordDone(u32),
     Sources(FileHash, Vec<KadSource>),
+    /// A publish lookup ended: what, and on how many nodes it was stored.
+    Published(String, usize),
 }
 
 #[derive(Default)]
@@ -153,6 +200,8 @@ struct State {
     last_bootstrap: Option<Instant>,
     last_refresh: Option<Instant>,
     source_rounds: HashMap<FileHash, Instant>,
+    sources_published: HashMap<FileHash, Instant>,
+    keywords_published: HashMap<String, Instant>,
     outbox: Vec<(SocketAddrV4, Vec<u8>)>,
     deliveries: Vec<Delivery>,
     dirty: bool,
@@ -348,7 +397,11 @@ impl Kad {
 
     /// One step: time out requests, bootstrap, advance lookups. Returns the
     /// datagrams to send and the results for the engine.
-    fn tick(&self, downloads: impl FnOnce() -> Vec<(FileHash, u64)>) -> Tick {
+    fn tick(
+        &self,
+        downloads: impl FnOnce() -> Vec<(FileHash, u64)>,
+        publishing: impl FnOnce() -> Option<Publishing>,
+    ) -> Tick {
         let mut st = self.st();
         let mut out = Tick::default();
         if !st.enabled {
@@ -422,15 +475,32 @@ impl Kad {
             for (hash, size) in downloads() {
                 self.search_sources(hash, size, false);
             }
+            let publishing = publishing();
             st = self.st();
+            if let Some(p) = publishing {
+                self.schedule_publish(&mut st, &p);
+            }
         }
 
         // Advance lookups.
         let mut lookups = std::mem::take(&mut st.lookups);
         lookups.retain(|l| {
-            let done = l.started.elapsed() > l.lifetime() || l.answers.len() >= MAX_RESULTS;
-            if done && let Purpose::Keyword { search, .. } = l.purpose {
-                st.deliveries.push(Delivery::KeywordDone(search));
+            let done = l.finished();
+            if done {
+                match &l.purpose {
+                    Purpose::Keyword { search, .. } => {
+                        st.deliveries.push(Delivery::KeywordDone(*search));
+                    }
+                    Purpose::Publish { what, .. } => {
+                        let what = match what {
+                            Published::Source(h) => format!("source {h}"),
+                            Published::Keyword(k) => format!("keyword «{k}»"),
+                        };
+                        st.deliveries
+                            .push(Delivery::Published(what, l.answers.len()));
+                    }
+                    _ => {}
+                }
             }
             !done
         });
@@ -441,6 +511,7 @@ impl Kad {
             // Ask the closest candidates not asked yet for closer contacts.
             let kind = match l.purpose {
                 Purpose::Node => req_kind::FIND_NODE,
+                Purpose::Publish { .. } => req_kind::STORE,
                 _ => req_kind::FIND_VALUE,
             };
             let next: Vec<KadContact> = l
@@ -455,12 +526,15 @@ impl Kad {
                 self.send(&mut st, &c, &kad::req(kind, l.target, c.id));
                 Self::track(&mut st, &c, op::RES, Some(l.target), false);
             }
-            // Ask the nodes close enough to hold the value.
-            let packet = match &l.purpose {
-                Purpose::Node => None,
-                Purpose::Keyword { packet, .. } | Purpose::Source { packet, .. } => Some(packet),
+            // Ask the nodes close enough to hold the value, or store on them.
+            let (packets, answer): (&[Vec<u8>], u8) = match &l.purpose {
+                Purpose::Node => (&[], 0),
+                Purpose::Keyword { packet, .. } | Purpose::Source { packet, .. } => {
+                    (std::slice::from_ref(packet), op::SEARCH_RES)
+                }
+                Purpose::Publish { packets, .. } => (packets, op::PUBLISH_RES),
             };
-            if let Some(packet) = packet {
+            if !packets.is_empty() {
                 let holders: Vec<KadContact> = l
                     .responded
                     .iter()
@@ -470,8 +544,10 @@ impl Kad {
                     .collect();
                 for c in holders {
                     l.value_asked.insert(c.id);
-                    self.send(&mut st, &c, packet);
-                    Self::track(&mut st, &c, op::SEARCH_RES, Some(l.target), true);
+                    for packet in packets {
+                        self.send(&mut st, &c, packet);
+                    }
+                    Self::track(&mut st, &c, answer, Some(l.target), true);
                 }
             }
         }
@@ -490,6 +566,79 @@ impl Kad {
             out.status_changed = true;
         }
         out
+    }
+
+    /// Starts the next publish that is due, if few are running.
+    fn schedule_publish(&self, st: &mut State, p: &Publishing) {
+        let running = st
+            .lookups
+            .iter()
+            .filter(|l| matches!(l.purpose, Purpose::Publish { .. }))
+            .count();
+        // Forget files and keywords we no longer share.
+        let shared: HashSet<FileHash> = p.files.iter().map(|f| f.hash).collect();
+        st.sources_published.retain(|h, _| shared.contains(h));
+        if running >= MAX_PUBLISH_LOOKUPS {
+            return;
+        }
+        let busy = |st: &State, what: &Published| {
+            st.lookups
+                .iter()
+                .any(|l| matches!(&l.purpose, Purpose::Publish { what: w, .. } if w == what))
+        };
+
+        // Sources first: they are what lets people download from us.
+        if let Some(f) = p.files.iter().find(|f| {
+            st.sources_published
+                .get(&f.hash)
+                .is_none_or(|t| t.elapsed() > REPUBLISH_SOURCES)
+                && !busy(st, &Published::Source(f.hash))
+        }) {
+            let (target, packet) =
+                kad::publish_source_req(f.hash, p.user_hash, p.tcp_port, f.size, p.crypt);
+            st.sources_published.insert(f.hash, Instant::now());
+            let seeds = Self::closest(st, target, 50);
+            st.lookups.push(Lookup::new(
+                Purpose::Publish {
+                    what: Published::Source(f.hash),
+                    packets: vec![packet],
+                },
+                target,
+                seeds,
+            ));
+            return;
+        }
+
+        // Then keywords: each word of each file name, with every file it is in.
+        let mut by_word: BTreeMap<String, Vec<kad::PublishedFile>> = BTreeMap::new();
+        for f in &p.files {
+            for w in kad::keywords(&f.name) {
+                let files = by_word.entry(w).or_default();
+                if files.len() < MAX_FILES_PER_KEYWORD && !files.iter().any(|x| x.hash == f.hash) {
+                    files.push(f.clone());
+                }
+            }
+        }
+        st.keywords_published.retain(|k, _| by_word.contains_key(k));
+        let due = by_word.into_iter().find(|(w, _)| {
+            st.keywords_published
+                .get(w)
+                .is_none_or(|t| t.elapsed() > REPUBLISH_KEYWORDS)
+                && !busy(st, &Published::Keyword(w.clone()))
+        });
+        if let Some((word, files)) = due {
+            let target = KadId::keyword(&word);
+            st.keywords_published.insert(word.clone(), Instant::now());
+            let seeds = Self::closest(st, target, 50);
+            st.lookups.push(Lookup::new(
+                Purpose::Publish {
+                    what: Published::Keyword(word),
+                    packets: kad::publish_key_req(target, &files),
+                },
+                target,
+                seeds,
+            ));
+        }
     }
 
     fn start_node_lookup(&self, st: &mut State, target: KadId) {
@@ -537,6 +686,7 @@ impl Kad {
             KadMessage::BootstrapRes { .. } => (op::BOOTSTRAP_RES, None),
             KadMessage::Res { target, .. } => (op::RES, Some(*target)),
             KadMessage::SearchRes { target, .. } => (op::SEARCH_RES, Some(*target)),
+            KadMessage::PublishRes { target, .. } => (op::PUBLISH_RES, Some(*target)),
             _ => return Vec::new(),
         };
         let Some(pos) = st.pending.iter().position(|p| {
@@ -601,6 +751,7 @@ impl Kad {
                         l.answers.insert(a.answer);
                     }
                     match &l.purpose {
+                        Purpose::Publish { .. } => {}
                         Purpose::Keyword { search, .. } => {
                             let results: Vec<SearchResult> =
                                 fresh.into_iter().filter_map(kad::keyword_result).collect();
@@ -622,6 +773,17 @@ impl Kad {
                     }
                 }
                 out
+            }
+            KadMessage::PublishRes { target, load } => {
+                for l in st
+                    .lookups
+                    .iter_mut()
+                    .filter(|l| l.target == target && matches!(l.purpose, Purpose::Publish { .. }))
+                {
+                    l.answers.insert(responder);
+                }
+                tracing::debug!(%ip, load, "Kad node stored our publish");
+                Vec::new()
             }
             _ => Vec::new(),
         }
@@ -662,7 +824,9 @@ pub(crate) async fn run(engine: Engine) {
                 deliver(&engine, deliveries);
             }
             _ = tick.tick() => {
-                let t = engine.kad().tick(|| engine.downloads_needing_sources());
+                let t = engine
+                    .kad()
+                    .tick(|| engine.downloads_needing_sources(), || engine.kad_publishing());
                 for (addr, datagram) in &t.datagrams {
                     let _ = socket.send_to(datagram, *addr).await;
                 }
@@ -684,6 +848,9 @@ fn deliver(engine: &Engine, deliveries: Vec<Delivery>) {
             Delivery::Keyword(search, results) => engine.on_kad_results(search, results),
             Delivery::KeywordDone(search) => engine.on_kad_search_done(search),
             Delivery::Sources(hash, sources) => engine.on_kad_sources(hash, sources),
+            Delivery::Published(what, nodes) => {
+                engine.log("info", format!("Kad: published {what} on {nodes} nodes"));
+            }
         }
     }
 }

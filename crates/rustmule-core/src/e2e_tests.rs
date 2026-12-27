@@ -130,6 +130,16 @@ async fn udp_status_responder(sock: UdpSocket, obfu_port: u16) {
 /// Fake server: obfuscated login, then serves sources for `file` pointing at
 /// the fake peer.
 async fn fake_server(listener: TcpListener, file: FileHash, peer_port: u16) {
+    fake_server_with(listener, file, peer_port, PEER_HASH).await;
+}
+
+/// Same, with the source's user hash (the obfuscation key) given.
+async fn fake_server_with(
+    listener: TcpListener,
+    file: FileHash,
+    peer_port: u16,
+    peer_hash: UserHash,
+) {
     let (tcp, _) = listener.accept().await.unwrap();
     let mut conn = Framed::new(server_handshake(tcp).await, Ed2kCodec::default());
     let login = next(&mut conn).await;
@@ -164,7 +174,7 @@ async fn fake_server(listener: TcpListener, file: FileHash, peer_port: u16) {
             b.put_slice(&[127, 0, 0, 1]);
             b.put_u16_le(peer_port);
             b.put_u8(0x80 | 0x07);
-            b.put_slice(&PEER_HASH.0);
+            b.put_slice(&peer_hash.0);
             conn.send(RawPacket::edonkey(sc::FOUND_SOURCES_OBFU, b.freeze()))
                 .await
                 .unwrap();
@@ -726,6 +736,8 @@ async fn global_search_is_obfuscated_and_skips_servers_without_udp_crypto() {
 struct KadNodeLog {
     plain_datagrams: usize,
     requests: Vec<u8>,
+    /// Bodies of the publish requests received, with their opcode.
+    published: Vec<(u8, Vec<u8>)>,
 }
 
 /// A fake Kad node: decrypts with its own ID, answers encrypted with the
@@ -829,6 +841,12 @@ async fn kad_node(
                 b.extend_from_slice(&count.to_le_bytes());
                 b.extend_from_slice(&answers);
                 kad::packet(op::SEARCH_RES, &b)
+            }
+            op::PUBLISH_SOURCE_REQ | op::PUBLISH_KEY_REQ => {
+                log.lock().unwrap().published.push((opcode, body.to_vec()));
+                let mut b = body[..16].to_vec();
+                b.push(10); // load
+                kad::packet(op::PUBLISH_RES, &b)
             }
             _ => continue,
         };
@@ -994,5 +1012,289 @@ async fn kad_finds_keywords_and_sources_obfuscated_only() {
         0,
         "old node never contacted"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn free_tcp_port() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    l.local_addr().unwrap().port()
+}
+
+/// A rustmule sharing `content` as `name`, listening on a real port.
+async fn start_sharer(
+    dir: &Path,
+    name: &str,
+    content: &[u8],
+    obfuscation: ObfuscationMode,
+) -> Engine {
+    std::fs::create_dir_all(dir.join("incoming")).unwrap();
+    std::fs::write(dir.join("incoming").join(name), content).unwrap();
+    let sharer = Engine::start(Config {
+        tcp_port: free_tcp_port().await,
+        upload_limit_kbps: 0,
+        obfuscation,
+        kad_enabled: false,
+        ..config(dir)
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while sharer.shared().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the shared file was hashed");
+    // Give the listener a moment to bind.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    sharer
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rustmule_uploads_to_rustmule_obfuscated() {
+    let dir = temp_dir("upload");
+    let content = test_content();
+    let digest = hash_bytes(&content);
+    let sharer = start_sharer(
+        &dir.join("sharer"),
+        "libro compartido.epub",
+        &content,
+        ObfuscationMode::Required,
+    )
+    .await;
+    assert_eq!(sharer.shared()[0].hash, digest.file);
+
+    // The downloader learns about the sharer from a fake server.
+    let server_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_port = server_listener.local_addr().unwrap().port();
+    if let Ok(udp) = UdpSocket::bind(("127.0.0.1", server_port + 4)).await {
+        tokio::spawn(udp_status_responder(udp, server_port));
+    }
+    tokio::spawn(fake_server_with(
+        server_listener,
+        digest.file,
+        sharer.tcp_port(),
+        sharer.user_hash(),
+    ));
+    let downloader = Engine::start(Config {
+        kad_enabled: false,
+        ..config(&dir.join("downloader"))
+    })
+    .await
+    .unwrap();
+    let mut events = downloader.subscribe();
+    let s = downloader
+        .add_server("127.0.0.1", server_port, None)
+        .unwrap();
+    downloader.connect(Some(&s.id)).unwrap();
+    wait_for(&mut events, |e| {
+        matches!(e, Event::Status(s) if matches!(s.connection, ConnectionStatus::Connected { obfuscated: true, .. }))
+    })
+    .await;
+    downloader
+        .add_download(AddDownload::File {
+            hash: digest.file,
+            name: "libro compartido.epub".into(),
+            size: content.len() as u64,
+        })
+        .unwrap();
+
+    let mut saw_upload = false;
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let d = &downloader.downloads()[0];
+            if d.state == DownloadState::Complete {
+                break;
+            }
+            assert_ne!(
+                d.state,
+                DownloadState::Error,
+                "download failed: {:?}",
+                d.error
+            );
+            let up = sharer.uploads_view();
+            if let Some(u) = up.active.first() {
+                saw_upload = true;
+                assert_eq!(u.file_name, "libro compartido.epub");
+                assert_eq!(u.peer, "rustmule");
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("download from the sharer did not finish");
+    assert!(saw_upload, "the sharer showed the upload");
+
+    let got = std::fs::read(dir.join("downloader/incoming/libro compartido.epub")).unwrap();
+    assert!(got == content, "uploaded file matches byte for byte");
+    let up = sharer.uploads_view();
+    assert!(up.total_uploaded >= content.len() as u64);
+    let f = &sharer.shared()[0];
+    assert!(f.uploaded >= content.len() as u64 && f.requests >= 1);
+    assert!(sharer.security_status().bans.is_empty());
+    assert!(downloader.security_status().bans.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploads_only_to_obfuscated_clients() {
+    let dir = temp_dir("upload-plain");
+    let content = Bytes::from_static(b"contenido que solo se sirve cifrado");
+    let digest = hash_bytes(&content);
+    // Even with obfuscation only "preferred", a plain client gets nothing.
+    let sharer = start_sharer(&dir, "doc.txt", &content, ObfuscationMode::Preferred).await;
+
+    let tcp = TcpStream::connect(("127.0.0.1", sharer.tcp_port()))
+        .await
+        .unwrap();
+    let mut conn = Framed::new(CryptStream::plain(tcp, Vec::new()), Ed2kCodec::default());
+    let me = HelloInfo::ours(
+        PEER_HASH,
+        ClientId(0x0101_0101),
+        4662,
+        "curioso",
+        "0.0.0.0:0".parse().unwrap(),
+        0,
+    );
+    conn.send(me.to_hello()).await.unwrap();
+    assert_eq!(next(&mut conn).await.opcode, op::HELLO_ANSWER);
+    conn.send(peer::request_filename(&digest.file))
+        .await
+        .unwrap();
+    let reply = next(&mut conn).await;
+    assert_eq!(
+        reply.opcode,
+        op::FILE_REQ_ANS_NO_FIL,
+        "no file over plain TCP"
+    );
+    conn.send(peer::start_upload_req(&digest.file))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut conn).await.opcode, op::FILE_REQ_ANS_NO_FIL);
+    assert!(sharer.uploads_view().active.is_empty());
+    assert!(sharer.uploads_view().queue.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kad_publishes_shared_files_when_reachable() {
+    use ed2k_proto::kad::{self, KadContact, KadId, tag_id};
+    use std::sync::{Arc, Mutex};
+
+    let dir = temp_dir("kad-publish");
+    let content = b"un manual que compartimos por Kad".to_vec();
+    let digest = hash_bytes(&content);
+    let file = KadId::from_hash(digest.file.0);
+    let keyword = KadId::keyword("manual");
+    std::fs::create_dir_all(dir.join("incoming")).unwrap();
+    std::fs::write(dir.join("incoming/manual rustmule.pdf"), &content).unwrap();
+    // The VPN forwarded a port: we are reachable without a server.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("forwarded_port"), "45678\n").unwrap();
+
+    let mut socks = Vec::new();
+    let mut contacts = Vec::new();
+    for i in 0..12u128 {
+        let near = if i < 6 { keyword } else { file };
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        contacts.push(KadContact {
+            id: KadId(near.0 ^ (i + 1)),
+            ip: Ipv4Addr::LOCALHOST,
+            udp_port: sock.local_addr().unwrap().port(),
+            tcp_port: 4662,
+            version: 8,
+        });
+        socks.push(sock);
+    }
+    let log = Arc::new(Mutex::new(KadNodeLog::default()));
+    for (sock, c) in socks.into_iter().zip(contacts.clone()) {
+        tokio::spawn(kad_node(
+            c.id,
+            sock,
+            contacts.clone(),
+            keyword,
+            file,
+            log.clone(),
+        ));
+    }
+
+    let engine = Engine::start(Config {
+        port_file: Some(dir.join("forwarded_port")),
+        ..config(&dir)
+    })
+    .await
+    .unwrap();
+    engine
+        .import_nodes_dat(&kad::write_nodes_dat(&contacts))
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (source, key) = {
+                let l = log.lock().unwrap();
+                let source = l.published.iter().any(|(op, b)| {
+                    *op == kad::op::PUBLISH_SOURCE_REQ
+                        && KadId::from_wire(b[..16].try_into().unwrap()) == file
+                });
+                let key = l.published.iter().any(|(op, b)| {
+                    *op == kad::op::PUBLISH_KEY_REQ
+                        && KadId::from_wire(b[..16].try_into().unwrap()) == keyword
+                });
+                (source, key)
+            };
+            if source && key {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the shared file is published as a source and under its keyword");
+
+    let l = log.lock().unwrap();
+    assert_eq!(l.plain_datagrams, 0, "every datagram was obfuscated");
+    assert!(
+        !l.requests.contains(&kad::op::HELLO_REQ),
+        "still never says hello"
+    );
+    let (_, src) = l
+        .published
+        .iter()
+        .find(|(op, _)| *op == kad::op::PUBLISH_SOURCE_REQ)
+        .unwrap();
+    // Source ID: our user hash (the key a downloader obfuscates with).
+    assert_eq!(
+        KadId::from_wire(src[16..32].try_into().unwrap()),
+        KadId::from_hash(engine.user_hash().0)
+    );
+    let mut p = &src[32..];
+    let n = p[0];
+    p = &p[1..];
+    let tags: Vec<Tag> = (0..n).map(|_| Tag::decode(&mut p).unwrap()).collect();
+    let get = |id| tags.iter().find(|t| t.is(id)).and_then(Tag::as_u64);
+    assert_eq!(get(tag_id::SOURCE_TYPE), Some(1), "a reachable source");
+    assert_eq!(get(tag_id::SOURCE_PORT), Some(45678), "the forwarded port");
+    assert_eq!(get(tag_id::ENCRYPTION), Some(0x07), "encryption required");
+    assert_eq!(get(ft::FILESIZE), Some(content.len() as u64));
+    let (_, key) = l
+        .published
+        .iter()
+        .find(|(op, b)| {
+            *op == kad::op::PUBLISH_KEY_REQ
+                && KadId::from_wire(b[..16].try_into().unwrap()) == keyword
+        })
+        .unwrap();
+    assert_eq!(u16::from_le_bytes([key[16], key[17]]), 1, "one file");
+    assert_eq!(KadId::from_wire(key[18..34].try_into().unwrap()), file);
+    drop(l);
+
+    // Sharing off: nothing more is published.
+    engine
+        .update_settings(crate::settings::SettingsUpdate {
+            share_files: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(engine.kad_publishing().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

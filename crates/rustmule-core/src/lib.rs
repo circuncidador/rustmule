@@ -22,6 +22,7 @@ mod server_conn;
 pub mod settings;
 mod shared;
 mod storage;
+mod upload;
 
 pub use config::{Config, ObfuscationMode};
 pub use engine::Engine;

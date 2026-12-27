@@ -55,8 +55,13 @@ pub struct Config {
     pub port_file: Option<PathBuf>,
     /// Use a fresh user hash on every start so peers cannot link sessions.
     pub rotate_user_hash: bool,
-    /// Publish completed files to the server. Off until uploads exist.
-    pub announce_shared: bool,
+    /// Share completed files: announce them to the server and Kad, and
+    /// serve them to encrypted clients.
+    pub share_files: bool,
+    /// Total upload speed limit in KiB/s; 0 means no limit.
+    pub upload_limit_kbps: u32,
+    /// Clients uploading from us at once.
+    pub upload_slots: usize,
     /// Allow LAN/loopback peers (tests and private networks only).
     pub allow_private_peers: bool,
     /// Concurrent outgoing peer connections.
@@ -90,7 +95,9 @@ impl Default for Config {
             require_interface: None,
             port_file: None,
             rotate_user_hash: true,
-            announce_shared: false,
+            share_files: true,
+            upload_limit_kbps: 50,
+            upload_slots: 3,
             allow_private_peers: false,
             max_peer_connections: 40,
             max_sessions_per_file: 6,
@@ -117,7 +124,9 @@ impl Config {
     /// | `RUSTMULE_REQUIRE_INTERFACE` | interface that must be up, e.g. `tun0` |
     /// | `RUSTMULE_PORT_FILE` | file with the VPN-forwarded port |
     /// | `RUSTMULE_ROTATE_USERHASH` | `false` to keep one identity |
-    /// | `RUSTMULE_ANNOUNCE_SHARED` | `true` to publish completed files |
+    /// | `RUSTMULE_SHARE_FILES` | `false` to stop sharing (old name: `RUSTMULE_ANNOUNCE_SHARED`) |
+    /// | `RUSTMULE_UPLOAD_LIMIT` | upload limit in KiB/s, 0 for none |
+    /// | `RUSTMULE_UPLOAD_SLOTS` | clients uploading at once |
     /// | `RUSTMULE_ALLOW_PRIVATE_PEERS` | `true` for LAN/loopback peers |
     /// | `RUSTMULE_MAX_CONNECTIONS` | outgoing peer connections |
     #[must_use]
@@ -132,7 +141,10 @@ impl Config {
             ("RUSTMULE_PORT_FILE", "tcpPort"),
             ("RUSTMULE_OBFUSCATION", "obfuscation"),
             ("RUSTMULE_ROTATE_USERHASH", "rotateUserHash"),
-            ("RUSTMULE_ANNOUNCE_SHARED", "announceShared"),
+            ("RUSTMULE_SHARE_FILES", "shareFiles"),
+            ("RUSTMULE_ANNOUNCE_SHARED", "shareFiles"),
+            ("RUSTMULE_UPLOAD_LIMIT", "uploadLimitKbps"),
+            ("RUSTMULE_UPLOAD_SLOTS", "uploadSlots"),
             ("RUSTMULE_SHARED_DIRS", "sharedDirs"),
             ("RUSTMULE_MAX_CONNECTIONS", "maxPeerConnections"),
             ("RUSTMULE_MAX_SESSIONS_PER_FILE", "maxSessionsPerFile"),
@@ -193,8 +205,14 @@ impl Config {
         if let Some(v) = var("RUSTMULE_ROTATE_USERHASH") {
             c.rotate_user_hash = flag(v);
         }
-        if let Some(v) = var("RUSTMULE_ANNOUNCE_SHARED") {
-            c.announce_shared = flag(v);
+        if let Some(v) = var("RUSTMULE_SHARE_FILES").or_else(|| var("RUSTMULE_ANNOUNCE_SHARED")) {
+            c.share_files = flag(v);
+        }
+        if let Some(v) = var("RUSTMULE_UPLOAD_LIMIT").and_then(|v| v.parse().ok()) {
+            c.upload_limit_kbps = v;
+        }
+        if let Some(v) = var("RUSTMULE_UPLOAD_SLOTS").and_then(|v| v.parse().ok()) {
+            c.upload_slots = v;
         }
         if let Some(v) = var("RUSTMULE_ALLOW_PRIVATE_PEERS") {
             c.allow_private_peers = flag(v);

@@ -25,6 +25,10 @@ pub const MAX_CONNECTIONS_RANGE: (usize, usize) = (1, 200);
 pub const SESSIONS_PER_FILE_RANGE: (usize, usize) = (1, 20);
 /// Extra shared folders.
 pub const MAX_SHARED_DIRS: usize = 20;
+/// Upload limit in KiB/s (0 = no limit).
+pub const UPLOAD_LIMIT_RANGE: (u32, u32) = (0, 100_000);
+/// Upload slots.
+pub const UPLOAD_SLOTS_RANGE: (usize, usize) = (1, 20);
 
 /// Places we never share, even if mounted.
 const FORBIDDEN_ROOTS: &[&str] = &[
@@ -46,8 +50,12 @@ pub struct Settings {
     pub obfuscation: ObfuscationMode,
     /// New user hash on every start.
     pub rotate_user_hash: bool,
-    /// Publish completed files to the server.
-    pub announce_shared: bool,
+    /// Share completed files (announce and serve them).
+    pub share_files: bool,
+    /// Upload limit in KiB/s, 0 for none.
+    pub upload_limit_kbps: u32,
+    /// Clients uploading at once.
+    pub upload_slots: usize,
     /// Extra shared folders.
     pub shared_dirs: Vec<String>,
     /// Outgoing peer connections.
@@ -82,9 +90,20 @@ pub struct SettingsUpdate {
     /// Rotate user hash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotate_user_hash: Option<bool>,
-    /// Announce shared files.
+    /// Share completed files.
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_files: Option<bool>,
+    /// Before uploads existed: "announce to the server", off by default.
+    /// Still accepted so an old `settings.json` loads, and ignored so that
+    /// sharing starts on as the new default.
+    #[serde(default, skip_serializing)]
     pub announce_shared: Option<bool>,
+    /// Upload limit in KiB/s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_limit_kbps: Option<u32>,
+    /// Upload slots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_slots: Option<usize>,
     /// Extra shared folders.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_dirs: Option<Vec<String>>,
@@ -135,6 +154,10 @@ pub struct SettingsLimits {
     pub sessions_per_file: (usize, usize),
     /// Most shared folders.
     pub max_shared_dirs: usize,
+    /// Upload limit range, KiB/s.
+    pub upload_limit: (u32, u32),
+    /// Upload slots range.
+    pub upload_slots: (usize, usize),
 }
 
 /// What `GET /api/settings` returns.
@@ -161,7 +184,9 @@ impl Settings {
             tcp_port: c.tcp_port,
             obfuscation: c.obfuscation,
             rotate_user_hash: c.rotate_user_hash,
-            announce_shared: c.announce_shared,
+            share_files: c.share_files,
+            upload_limit_kbps: c.upload_limit_kbps,
+            upload_slots: c.upload_slots,
             shared_dirs: c
                 .shared_dirs
                 .iter()
@@ -190,7 +215,9 @@ impl SettingsUpdate {
         push(self.tcp_port.is_some(), "tcpPort");
         push(self.obfuscation.is_some(), "obfuscation");
         push(self.rotate_user_hash.is_some(), "rotateUserHash");
-        push(self.announce_shared.is_some(), "announceShared");
+        push(self.share_files.is_some(), "shareFiles");
+        push(self.upload_limit_kbps.is_some(), "uploadLimitKbps");
+        push(self.upload_slots.is_some(), "uploadSlots");
         push(self.shared_dirs.is_some(), "sharedDirs");
         push(self.max_peer_connections.is_some(), "maxPeerConnections");
         push(self.max_sessions_per_file.is_some(), "maxSessionsPerFile");
@@ -218,8 +245,14 @@ impl SettingsUpdate {
         if l("rotateUserHash") {
             self.rotate_user_hash = None;
         }
-        if l("announceShared") {
-            self.announce_shared = None;
+        if l("shareFiles") {
+            self.share_files = None;
+        }
+        if l("uploadLimitKbps") {
+            self.upload_limit_kbps = None;
+        }
+        if l("uploadSlots") {
+            self.upload_slots = None;
         }
         if l("sharedDirs") {
             self.shared_dirs = None;
@@ -278,6 +311,22 @@ impl SettingsUpdate {
                 SESSIONS_PER_FILE_RANGE.0, SESSIONS_PER_FILE_RANGE.1
             ));
         }
+        if let Some(n) = self.upload_limit_kbps
+            && !(UPLOAD_LIMIT_RANGE.0..=UPLOAD_LIMIT_RANGE.1).contains(&n)
+        {
+            return Err(format!(
+                "el límite de subida debe estar entre {} y {} KB/s (0 = sin límite)",
+                UPLOAD_LIMIT_RANGE.0, UPLOAD_LIMIT_RANGE.1
+            ));
+        }
+        if let Some(n) = self.upload_slots
+            && !(UPLOAD_SLOTS_RANGE.0..=UPLOAD_SLOTS_RANGE.1).contains(&n)
+        {
+            return Err(format!(
+                "las conexiones de subida deben estar entre {} y {}",
+                UPLOAD_SLOTS_RANGE.0, UPLOAD_SLOTS_RANGE.1
+            ));
+        }
         if let Some(dirs) = &self.shared_dirs {
             if dirs.len() > MAX_SHARED_DIRS {
                 return Err(format!("como mucho {MAX_SHARED_DIRS} carpetas compartidas"));
@@ -311,8 +360,14 @@ impl SettingsUpdate {
         if let Some(v) = self.rotate_user_hash {
             cfg.rotate_user_hash = v;
         }
-        if let Some(v) = self.announce_shared {
-            cfg.announce_shared = v;
+        if let Some(v) = self.share_files {
+            cfg.share_files = v;
+        }
+        if let Some(v) = self.upload_limit_kbps {
+            cfg.upload_limit_kbps = v;
+        }
+        if let Some(v) = self.upload_slots {
+            cfg.upload_slots = v;
         }
         if let Some(v) = &self.shared_dirs {
             cfg.shared_dirs = v.iter().map(PathBuf::from).collect();
@@ -342,7 +397,10 @@ impl SettingsUpdate {
             tcp_port: self.tcp_port.or(base.tcp_port),
             obfuscation: self.obfuscation.or(base.obfuscation),
             rotate_user_hash: self.rotate_user_hash.or(base.rotate_user_hash),
-            announce_shared: self.announce_shared.or(base.announce_shared),
+            share_files: self.share_files.or(base.share_files),
+            announce_shared: None,
+            upload_limit_kbps: self.upload_limit_kbps.or(base.upload_limit_kbps),
+            upload_slots: self.upload_slots.or(base.upload_slots),
             shared_dirs: self.shared_dirs.or(base.shared_dirs),
             max_peer_connections: self.max_peer_connections.or(base.max_peer_connections),
             max_sessions_per_file: self.max_sessions_per_file.or(base.max_sessions_per_file),
@@ -399,6 +457,8 @@ pub(crate) fn limits() -> SettingsLimits {
         max_connections: MAX_CONNECTIONS_RANGE,
         sessions_per_file: SESSIONS_PER_FILE_RANGE,
         max_shared_dirs: MAX_SHARED_DIRS,
+        upload_limit: UPLOAD_LIMIT_RANGE,
+        upload_slots: UPLOAD_SLOTS_RANGE,
     }
 }
 

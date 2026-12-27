@@ -4,11 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use ed2k_proto::FileHash;
-use ed2k_proto::hash::Ed2kHasher;
+use ed2k_proto::hash::{Ed2kDigest, Ed2kHasher};
 use ed2k_proto::link::Ed2kLink;
+use ed2k_proto::peer::hashset_len;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
@@ -23,7 +25,35 @@ struct KnownFile {
     size: u64,
     mtime: u64,
     hash: FileHash,
+    /// Part hashes, for files of more than one part. Missing in caches
+    /// written before uploads: such files are hashed again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<FileHash>,
 }
+
+impl KnownFile {
+    fn matches(&self, f: &FoundFile) -> bool {
+        self.size == f.size
+            && self.mtime == f.mtime
+            && self.parts.len() as u64 == hashset_len(self.size)
+    }
+}
+
+/// What the uploader needs to serve one shared file. Built by our own
+/// scan; nothing in it comes from a peer.
+#[derive(Debug)]
+pub(crate) struct ServedFile {
+    pub(crate) hash: FileHash,
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
+    pub(crate) mtime: u64,
+    /// Part hashes (empty for single-part files).
+    pub(crate) parts: Vec<FileHash>,
+}
+
+/// Shared files by hash.
+pub(crate) type ServedIndex = HashMap<FileHash, Arc<ServedFile>>;
 
 struct FoundFile {
     path: PathBuf,
@@ -51,11 +81,7 @@ pub(crate) fn scan_blocking(engine: &Engine) {
 
     let pending: Vec<&FoundFile> = found
         .iter()
-        .filter(|f| {
-            known
-                .get(&path_key(&f.path))
-                .is_none_or(|k| k.size != f.size || k.mtime != f.mtime)
-        })
+        .filter(|f| known.get(&path_key(&f.path)).is_none_or(|k| !k.matches(f)))
         .collect();
 
     let total = pending.len();
@@ -66,13 +92,19 @@ pub(crate) fn scan_blocking(engine: &Engine) {
             total,
         }));
         match hash_file(&f.path) {
-            Ok(hash) => {
+            Ok(digest) => {
+                let parts = if hashset_len(f.size) == 0 {
+                    Vec::new()
+                } else {
+                    digest.parts
+                };
                 known.insert(
                     path_key(&f.path),
                     KnownFile {
                         size: f.size,
                         mtime: f.mtime,
-                        hash,
+                        hash: digest.file,
+                        parts,
                     },
                 );
             }
@@ -88,6 +120,7 @@ pub(crate) fn scan_blocking(engine: &Engine) {
     persist::save_blocking(&cfg.data_dir, persist::KNOWN_FILES, &known);
 
     let mut seen_hashes = HashSet::new();
+    let mut served = ServedIndex::new();
     let mut shared: Vec<SharedFileInfo> = found
         .iter()
         .filter_map(|f| {
@@ -95,6 +128,17 @@ pub(crate) fn scan_blocking(engine: &Engine) {
             // The same content in two places is one shared file.
             seen_hashes.insert(k.hash).then(|| {
                 let name = display_name(&f.path);
+                served.insert(
+                    k.hash,
+                    Arc::new(ServedFile {
+                        hash: k.hash,
+                        name: name.clone(),
+                        path: f.path.clone(),
+                        size: f.size,
+                        mtime: f.mtime,
+                        parts: k.parts.clone(),
+                    }),
+                );
                 SharedFileInfo {
                     hash: k.hash,
                     link: Ed2kLink::File {
@@ -106,12 +150,14 @@ pub(crate) fn scan_blocking(engine: &Engine) {
                     name,
                     path: f.path.display().to_string(),
                     size: f.size,
+                    uploaded: 0,
+                    requests: 0,
                 }
             })
         })
         .collect();
     shared.sort_by_cached_key(|f| f.name.to_lowercase());
-    engine.set_shared(shared);
+    engine.set_shared(shared, served);
 }
 
 fn walk(dir: &Path, depth: usize, out: &mut Vec<FoundFile>) {
@@ -151,7 +197,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<FoundFile>) {
     }
 }
 
-fn hash_file(path: &Path) -> io::Result<FileHash> {
+fn hash_file(path: &Path) -> io::Result<Ed2kDigest> {
     let mut file = File::open(path)?;
     let mut hasher = Ed2kHasher::new();
     let mut buf = vec![0u8; READ_BUF];
@@ -162,7 +208,51 @@ fn hash_file(path: &Path) -> io::Result<FileHash> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize().file)
+    Ok(hasher.finalize())
+}
+
+/// Splits `path` into one of `roots` and a plain relative path (no `..`,
+/// no root or prefix components).
+fn under_root<'a>(roots: &'a [PathBuf], path: &'a Path) -> Option<(&'a PathBuf, &'a Path)> {
+    use std::path::Component;
+    let (root, rel) = roots
+        .iter()
+        .find_map(|r| path.strip_prefix(r).ok().map(|rel| (r, rel)))?;
+    (!rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_))))
+        .then_some((root, rel))
+}
+
+/// Opens a shared file to serve it.
+///
+/// Like deleting, the path comes from our scan and is checked again: it must
+/// lie under one of `roots` and is opened through a capability handle on
+/// that root, which cannot step outside it. The file must still be a regular
+/// file of the size and date we hashed; otherwise we would send data that
+/// does not match its hash, so it is refused (and the caller rescans).
+pub(crate) fn open_for_upload(roots: &[PathBuf], file: &ServedFile) -> io::Result<File> {
+    let (root, rel) = under_root(roots, &file.path)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "outside shared folders"))?;
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    if !dir.symlink_metadata(rel)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let handle = dir.open(rel)?.into_std();
+    let meta = handle.metadata()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    if !meta.is_file() || meta.len() != file.size || mtime != file.mtime {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "changed since it was hashed",
+        ));
+    }
+    Ok(handle)
 }
 
 fn path_key(path: &Path) -> String {
@@ -194,15 +284,7 @@ pub(crate) enum DeleteError {
 /// `..` or symlinks (the removal goes through a capability handle on the
 /// root, which cannot step outside it), and be a regular file.
 pub(crate) fn delete_blocking(roots: &[PathBuf], path: &Path) -> Result<(), DeleteError> {
-    use std::path::Component;
-
-    let (root, rel) = roots
-        .iter()
-        .find_map(|r| path.strip_prefix(r).ok().map(|rel| (r, rel)))
-        .ok_or(DeleteError::Outside)?;
-    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(DeleteError::Outside);
-    }
+    let (root, rel) = under_root(roots, path).ok_or(DeleteError::Outside)?;
     let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())
         .map_err(DeleteError::Io)?;
     let meta = dir.symlink_metadata(rel).map_err(DeleteError::Io)?;

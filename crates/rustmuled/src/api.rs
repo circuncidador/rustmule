@@ -60,6 +60,7 @@ pub(crate) fn router(
         .route("/shared", get(shared))
         .route("/shared/rescan", post(rescan_shared))
         .route("/shared/{hash}", delete(delete_shared))
+        .route("/uploads", get(uploads))
         .route("/security", get(security))
         .route("/settings", get(settings).put(update_settings))
         .route("/security/bans/{ip}", delete(unban))
@@ -311,6 +312,10 @@ async fn resume_download(
 
 async fn shared(State(e): State<Engine>) -> Json<Vec<SharedFileInfo>> {
     Json(e.shared())
+}
+
+async fn uploads(State(e): State<Engine>) -> Json<rustmule_core::model::UploadsView> {
+    Json(e.uploads_view())
 }
 
 async fn rescan_shared(State(e): State<Engine>) -> StatusCode {

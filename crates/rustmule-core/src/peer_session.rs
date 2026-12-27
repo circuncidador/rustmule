@@ -77,7 +77,7 @@ pub(crate) async fn incoming(
         .session_ended(&engine, &active, key, session, ip, outcome);
 }
 
-async fn connect(
+pub(crate) async fn connect(
     engine: &Engine,
     addr: SocketAddrV4,
     user_hash: Option<UserHash>,
@@ -302,9 +302,13 @@ impl<'a> Session<'a> {
                     }
                 }
                 PeerMessage::OutOfParts | PeerMessage::Cancel => return Ok(Outcome::Queued(None)),
-                // We do not upload (yet) and never show our shared files.
+                // Uploads go through their own connections (upload.rs); on a
+                // download session we never show our shared files.
                 PeerMessage::AskSharedFiles => Self::send(conn, peer::ask_shared_denied()).await?,
-                PeerMessage::FileRequest(h) | PeerMessage::UploadRequest(h) => {
+                PeerMessage::FileNameRequest(h)
+                | PeerMessage::SetFileId(h)
+                | PeerMessage::HashSetRequest(h)
+                | PeerMessage::UploadRequest(h) => {
                     Self::send(conn, peer::file_not_found(&h)).await?;
                 }
                 _ => {

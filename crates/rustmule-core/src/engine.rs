@@ -17,12 +17,12 @@ use crate::error::{EngineError, Result};
 use crate::model::{
     AddDownload, ConnectionStatus, DownloadInfo, DownloadState, Event, HashingProgress, KadStatus,
     SearchEntry, SearchInfo, SearchRequest, SearchState, SecurityCounters, SecurityStatus,
-    ServerInfo, ServerMessage, SharedFileInfo, Status, TunnelStatus,
+    ServerInfo, ServerMessage, SharedFileInfo, Status, TunnelStatus, UploadsView,
 };
 use crate::netguard::NetGuard;
 use crate::settings::{self, FixedSettings, SETTINGS_FILE, Settings, SettingsUpdate, SettingsView};
 use crate::storage::Storage;
-use crate::{kad, listener, persist, server_conn, shared};
+use crate::{kad, listener, persist, server_conn, shared, upload};
 
 const MAX_SERVER_MESSAGES: usize = 200;
 const MAX_SEARCHES: usize = 20;
@@ -66,6 +66,8 @@ struct Inner {
     tunnel_warned: AtomicBool,
     /// Kad client.
     kad: kad::Kad,
+    /// Upload slots, queue and speed limit.
+    uploads: upload::Uploads,
 }
 
 struct ConnHandle {
@@ -90,6 +92,8 @@ struct State {
     udp_status: HashMap<SocketAddrV4, crate::global_search::CachedStatus>,
     downloads: Vec<DownloadInfo>,
     shared: Vec<SharedFileInfo>,
+    /// Shared files by hash, for the uploader.
+    served: Arc<shared::ServedIndex>,
     hashing: Option<HashingProgress>,
 }
 
@@ -187,6 +191,12 @@ impl Engine {
             kad_contacts,
         );
 
+        let uploads = upload::Uploads::new(
+            config.share_files,
+            config.upload_slots,
+            config.upload_limit_kbps,
+        );
+
         let (events, _) = broadcast::channel(256);
         let (port_tx, _) = watch::channel(config.tcp_port);
         let tcp_port = AtomicU16::new(config.tcp_port);
@@ -212,6 +222,7 @@ impl Engine {
                 events,
                 scan_running: AtomicBool::new(false),
                 kad,
+                uploads,
             }),
         };
         engine.save_servers();
@@ -414,8 +425,7 @@ impl Engine {
             hashing: st.hashing.clone(),
             tcp_port: self.tcp_port(),
             download_speed,
-            // No uploads yet.
-            upload_speed: 0,
+            upload_speed: self.inner.uploads.speed(),
             version: env!("CARGO_PKG_VERSION"),
             kad: self.inner.kad.status(),
         }
@@ -989,6 +999,36 @@ impl Engine {
     }
 
     /// Active downloads, for periodic Kad source searches.
+    /// What Kad may publish: our shared files, while sharing is on and our
+    /// TCP port is reachable (HighID on the server, or a port forwarded by
+    /// the VPN). A LowID client would need a buddy, which we do not do.
+    pub(crate) fn kad_publishing(&self) -> Option<kad::Publishing> {
+        let cfg = self.config();
+        if !cfg.share_files {
+            return None;
+        }
+        let forwarded = self.inner.forwarded_port.load(Ordering::Acquire) != 0;
+        if self.public_addr().is_none() && !forwarded {
+            return None;
+        }
+        let files: Vec<ed2k_proto::kad::PublishedFile> = self
+            .state()
+            .shared
+            .iter()
+            .map(|f| ed2k_proto::kad::PublishedFile {
+                hash: f.hash,
+                name: f.name.clone(),
+                size: f.size,
+            })
+            .collect();
+        (!files.is_empty()).then(|| kad::Publishing {
+            files,
+            user_hash: self.inner.user_hash.0,
+            tcp_port: self.tcp_port(),
+            crypt: cfg.obfuscation.crypt_flags(),
+        })
+    }
+
     pub(crate) fn downloads_needing_sources(&self) -> Vec<(FileHash, u64)> {
         self.state()
             .downloads
@@ -1502,6 +1542,7 @@ impl Engine {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut n: u32 = 0;
         let mut last_live = String::new();
+        let mut last_up = String::new();
         loop {
             tick.tick().await;
             n = n.wrapping_add(1);
@@ -1510,6 +1551,22 @@ impl Engine {
             }
             if n.is_multiple_of(SAVE_EVERY_TICKS) {
                 self.inner.downloads.save_dirty();
+            }
+            if self.ensure_tunnel().is_ok() {
+                let callbacks = self.inner.uploads.tick();
+                self.spawn_upload_callbacks(callbacks);
+            }
+            let up = self.inner.uploads.view(0);
+            let up_live: String = up
+                .active
+                .iter()
+                .map(|u| format!("{}:{}:{};", u.id, u.sent, u.speed))
+                .chain(std::iter::once(format!("q{}", up.queue.len())))
+                .collect();
+            if up_live != last_up {
+                last_up = up_live;
+                self.emit(Event::UploadsChanged);
+                self.emit_status();
             }
             // Push progress to the UI only when something moved.
             let live: String = self
@@ -1671,9 +1728,30 @@ impl Engine {
                 .downloads
                 .set_max_connections(after.max_peer_connections);
         }
-        if after.shared_dirs != before.shared_dirs
-            || after.announce_shared != before.announce_shared
-        {
+        if after.share_files != before.share_files {
+            self.inner.uploads.set_enabled(after.share_files);
+            self.log(
+                "info",
+                if after.share_files {
+                    "sharing on: completed files are announced and served"
+                } else {
+                    "sharing off: uploads stopped and files no longer announced"
+                },
+            );
+            self.emit(Event::UploadsChanged);
+        }
+        if after.upload_slots != before.upload_slots {
+            let callbacks = self.inner.uploads.set_slots(after.upload_slots);
+            self.spawn_upload_callbacks(callbacks);
+        }
+        if after.upload_limit_kbps != before.upload_limit_kbps {
+            self.inner
+                .uploads
+                .throttle
+                .set_kbps(after.upload_limit_kbps);
+        }
+        if after.shared_dirs != before.shared_dirs || after.share_files != before.share_files {
+            // Rescanning also re-announces the list (or an empty one).
             self.rescan_shared();
         }
         if after.kad_enabled != before.kad_enabled {
@@ -1739,7 +1817,7 @@ impl Engine {
             tcp_port: self.tcp_port(),
             forwarded_port: (fwd != 0).then_some(fwd),
             rotate_user_hash: self.config().rotate_user_hash,
-            announce_shared: self.config().announce_shared,
+            share_files: self.config().share_files,
             ipfilter_ranges: g.filter_len(),
             bans: g.bans(),
             counters: SecurityCounters {
@@ -1786,7 +1864,50 @@ impl Engine {
     /// Shared files.
     #[must_use]
     pub fn shared(&self) -> Vec<SharedFileInfo> {
-        self.state().shared.clone()
+        let mut files = self.state().shared.clone();
+        for f in &mut files {
+            (f.uploaded, f.requests) = self.inner.uploads.file_stats(&f.hash);
+        }
+        files
+    }
+
+    /// Uploads in progress and the queue.
+    #[must_use]
+    pub fn uploads_view(&self) -> UploadsView {
+        self.inner.uploads.view(self.config().upload_limit_kbps)
+    }
+
+    pub(crate) fn uploads(&self) -> &upload::Uploads {
+        &self.inner.uploads
+    }
+
+    /// A shared file to serve, if sharing is on.
+    pub(crate) fn served_file(&self, hash: &FileHash) -> Option<Arc<shared::ServedFile>> {
+        if !self.config().share_files {
+            return None;
+        }
+        self.state().served.get(hash).cloned()
+    }
+
+    /// Folders whose files we share: incoming plus the extra ones.
+    pub(crate) fn share_roots(&self) -> Vec<std::path::PathBuf> {
+        let cfg = self.config();
+        let mut roots = vec![cfg.incoming_dir.clone()];
+        roots.extend(cfg.shared_dirs.iter().cloned());
+        roots
+    }
+
+    /// An upload slot ended: give it to the next waiter.
+    pub(crate) fn end_upload_slot(&self, id: u64) {
+        let callbacks = self.inner.uploads.release(id);
+        self.spawn_upload_callbacks(callbacks);
+        self.emit(Event::UploadsChanged);
+    }
+
+    fn spawn_upload_callbacks(&self, callbacks: Vec<upload::Callback>) {
+        for cb in callbacks {
+            tokio::spawn(upload::callback(self.clone(), cb));
+        }
     }
 
     /// Deletes a shared file from disk, by hash, and rescans.
@@ -1817,7 +1938,13 @@ impl Engine {
         match result {
             Ok(()) => {
                 tracing::info!(file = %file.name, hash = %hash, "deleted shared file from disk");
-                self.state().shared.retain(|f| f.hash != hash);
+                {
+                    let mut st = self.state();
+                    st.shared.retain(|f| f.hash != hash);
+                    let mut served = (*st.served).clone();
+                    served.remove(&hash);
+                    st.served = Arc::new(served);
+                }
                 self.emit(Event::SharedChanged);
                 self.emit_status();
                 self.rescan_shared();
@@ -1854,11 +1981,15 @@ impl Engine {
         self.emit_status();
     }
 
-    pub(crate) fn set_shared(&self, files: Vec<SharedFileInfo>) {
+    pub(crate) fn set_shared(&self, files: Vec<SharedFileInfo>, served: shared::ServedIndex) {
         let count = files.len();
         let (client_id, _) = self.current_client_id_and_server();
         let offer = self.offer_list(&files);
-        self.state().shared = files;
+        {
+            let mut st = self.state();
+            st.shared = files;
+            st.served = Arc::new(served);
+        }
         self.emit(Event::SharedChanged);
         self.emit_status();
         self.log("info", format!("{count} files in shared folders"));
@@ -1869,10 +2000,9 @@ impl Engine {
         });
     }
 
-    /// Files we publish. Empty unless announcing is enabled: we do not serve
-    /// uploads yet, so publishing would only expose what we have.
+    /// Files we announce to the server: none while sharing is off.
     fn offer_list(&self, shared: &[SharedFileInfo]) -> Vec<OfferedFile> {
-        if self.config().announce_shared {
+        if self.config().share_files {
             offer_list(shared)
         } else {
             Vec::new()
