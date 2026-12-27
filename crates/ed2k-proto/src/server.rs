@@ -61,6 +61,28 @@ pub enum FileType {
 }
 
 impl FileType {
+    /// Guesses the category from a file name's extension, like eMule does
+    /// when it publishes a file.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+        Some(match ext.as_str() {
+            "mp3" | "ogg" | "oga" | "flac" | "wav" | "m4a" | "aac" | "wma" | "opus" | "ape"
+            | "mka" | "mid" | "midi" => Self::Audio,
+            "avi" | "mkv" | "mp4" | "m4v" | "mpg" | "mpeg" | "mov" | "wmv" | "webm" | "ogm"
+            | "ogv" | "divx" | "xvid" | "flv" | "vob" | "ts" | "3gp" | "rm" | "rmvb" => Self::Video,
+            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "svg" | "psd" => {
+                Self::Image
+            }
+            "exe" | "msi" | "apk" | "deb" | "rpm" | "dmg" | "appimage" | "bin" => Self::Program,
+            "pdf" | "epub" | "mobi" | "azw3" | "doc" | "docx" | "odt" | "rtf" | "txt" | "djvu"
+            | "cbr" | "cbz" | "chm" | "xls" | "xlsx" | "ppt" | "pptx" => Self::Document,
+            "zip" | "rar" | "7z" | "gz" | "bz2" | "xz" | "tar" | "tgz" => Self::Archive,
+            "iso" | "img" | "nrg" | "mdf" | "cue" | "ccd" => Self::CdImage,
+            _ => return None,
+        })
+    }
+
     /// The string servers expect in a search.
     #[must_use]
     pub const fn as_ed2k(self) -> &'static str {

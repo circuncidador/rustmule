@@ -23,8 +23,9 @@ use md5::{Digest, Md5};
 
 use crate::error::{Error, Result};
 use crate::obfuscation::Rc4;
-use crate::server::{SearchQuery, SearchResult, result_from_tags, search_terms};
-use crate::tag::{self, Tag};
+use crate::opcodes::ft;
+use crate::server::{FileType, SearchQuery, SearchResult, result_from_tags, search_terms};
+use crate::tag::{self, Tag, TagValue};
 use crate::types::{ClientId, FileHash, UserHash};
 use crate::wire::ReadExt;
 
@@ -72,6 +73,8 @@ pub mod op {
     pub const PUBLISH_KEY_REQ: u8 = 0x43;
     /// Publish a source.
     pub const PUBLISH_SOURCE_REQ: u8 = 0x44;
+    /// A node stored what we published.
+    pub const PUBLISH_RES: u8 = 0x4B;
     /// Ping.
     pub const PING: u8 = 0x60;
     /// Pong, carrying the port the sender saw.
@@ -82,6 +85,8 @@ pub mod op {
 pub mod req_kind {
     /// While looking for a value (keyword or source): 2 contacts.
     pub const FIND_VALUE: u8 = 0x02;
+    /// While looking for nodes to store a value on: 4 contacts.
+    pub const STORE: u8 = 0x04;
     /// While looking for a node: 11 contacts.
     pub const FIND_NODE: u8 = 0x0B;
 }
@@ -363,6 +368,107 @@ pub fn search_source_req(hash: FileHash, size: u64) -> (KadId, Vec<u8>) {
     (target, packet(op::SEARCH_SOURCE_REQ, &b))
 }
 
+/// Most files in one `PUBLISH_KEY_REQ` (eMule's limit).
+pub const MAX_FILES_PER_KEY_PUBLISH: usize = 50;
+
+/// A tag with the smallest integer type that holds `v`, as eMule's
+/// `CTagVarInt` writes it.
+fn var_int(id: u8, v: u64) -> Tag {
+    let value = if let Ok(v) = u8::try_from(v) {
+        TagValue::U8(v)
+    } else if let Ok(v) = u16::try_from(v) {
+        TagValue::U16(v)
+    } else if let Ok(v) = u32::try_from(v) {
+        TagValue::U32(v)
+    } else {
+        TagValue::U64(v)
+    };
+    Tag::id(id, value)
+}
+
+fn put_tags(b: &mut BytesMut, tags: &[Tag]) {
+    b.put_u8(u8::try_from(tags.len()).unwrap_or(u8::MAX));
+    for t in tags {
+        t.encode(b);
+    }
+}
+
+/// `PUBLISH_SOURCE_REQ`: we have the complete file `hash` of `size` bytes
+/// and accept connections on `tcp_port`. `user_hash` is our eD2k user hash
+/// (the key a downloader needs to obfuscate the connection) and `crypt`
+/// our crypt bits (supported, requested, required).
+///
+/// Only for a reachable client: the source type says "HighID" (1, or 4
+/// above 4 GiB).
+#[must_use]
+pub fn publish_source_req(
+    hash: FileHash,
+    user_hash: [u8; 16],
+    tcp_port: u16,
+    size: u64,
+    crypt: u8,
+) -> (KadId, Vec<u8>) {
+    let target = KadId::from_hash(hash.0);
+    let large = size > u64::from(u32::MAX);
+    let mut b = BytesMut::with_capacity(64);
+    b.put_slice(&target.to_wire());
+    b.put_slice(&KadId::from_hash(user_hash).to_wire());
+    put_tags(
+        &mut b,
+        &[
+            Tag::id(tag_id::SOURCE_TYPE, TagValue::U8(if large { 4 } else { 1 })),
+            var_int(tag_id::SOURCE_PORT, u64::from(tcp_port)),
+            var_int(ft::FILESIZE, size),
+            Tag::id(tag_id::ENCRYPTION, TagValue::U8(crypt & 0x07)),
+        ],
+    );
+    (target, packet(op::PUBLISH_SOURCE_REQ, &b))
+}
+
+/// A file to publish under a keyword.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedFile {
+    /// File hash.
+    pub hash: FileHash,
+    /// Name it is shared under.
+    pub name: String,
+    /// Size in bytes.
+    pub size: u64,
+}
+
+/// `PUBLISH_KEY_REQ` packets announcing `files` under `keyword`: name,
+/// size, one complete source (us) and the eD2k file type when known. At
+/// most [`MAX_FILES_PER_KEY_PUBLISH`] files per packet.
+#[must_use]
+pub fn publish_key_req(keyword: KadId, files: &[PublishedFile]) -> Vec<Vec<u8>> {
+    files
+        .chunks(MAX_FILES_PER_KEY_PUBLISH)
+        .map(|chunk| {
+            let mut b = BytesMut::new();
+            b.put_slice(&keyword.to_wire());
+            b.put_u16_le(u16::try_from(chunk.len()).unwrap_or(0));
+            for f in chunk {
+                b.put_slice(&KadId::from_hash(f.hash.0).to_wire());
+                let mut tags = vec![
+                    Tag::id(ft::FILENAME, TagValue::Str(f.name.clone())),
+                    var_int(ft::FILESIZE, f.size),
+                    var_int(ft::SOURCES, 1),
+                ];
+                if let Some(t) = FileType::from_name(&f.name) {
+                    // eMule publishes archives and CD images as programs.
+                    let t = match t {
+                        FileType::Archive | FileType::CdImage => FileType::Program,
+                        other => other,
+                    };
+                    tags.push(Tag::id(ft::FILETYPE, TagValue::Str(t.as_ed2k().into())));
+                }
+                put_tags(&mut b, &tags);
+            }
+            packet(op::PUBLISH_KEY_REQ, &b)
+        })
+        .collect()
+}
+
 /// `PONG`: tell the pinger which UDP port we saw it on.
 #[must_use]
 pub fn pong(port: u16) -> Vec<u8> {
@@ -413,6 +519,13 @@ pub enum KadMessage {
     Ping,
     /// Pong with the port the other side saw.
     Pong(u16),
+    /// A node stored what we published under `target`.
+    PublishRes {
+        /// Keyword or file published.
+        target: KadId,
+        /// How full the node is for that target, 0–100.
+        load: u8,
+    },
     /// Anything else: requests we do not serve, hellos, publishing.
     Other(u8),
 }
@@ -493,6 +606,10 @@ pub fn parse(datagram: &[u8]) -> Result<KadMessage> {
         }
         op::PING => KadMessage::Ping,
         op::PONG => KadMessage::Pong(p.read_u16("pong port")?),
+        op::PUBLISH_RES => KadMessage::PublishRes {
+            target: KadId::from_wire(p.read_array16("publish target")?),
+            load: p.read_u8("publish load")?,
+        },
         other => KadMessage::Other(other),
     })
 }
@@ -918,5 +1035,72 @@ mod tests {
         let (t, p) = search_source_req(FileHash([3; 16]), 99);
         assert_eq!(t, KadId::from_hash([3; 16]));
         assert_eq!(p.len(), 2 + 16 + 2 + 8);
+    }
+
+    #[test]
+    fn publish_packets_carry_what_a_node_stores() {
+        let file = FileHash([0x11; 16]);
+        let user = [0x22; 16];
+        let (target, pkt) = publish_source_req(file, user, 50_000, 5 << 30, 0x07);
+        assert_eq!(target, KadId::from_hash(file.0));
+        assert_eq!(&pkt[..2], &[OP_KADEMLIA, op::PUBLISH_SOURCE_REQ]);
+        let mut p = &pkt[2..];
+        assert_eq!(KadId::from_wire(p.read_array16("t").unwrap()), target);
+        assert_eq!(
+            KadId::from_wire(p.read_array16("u").unwrap()),
+            KadId::from_hash(user)
+        );
+        let n = p.read_u8("n").unwrap();
+        let tags: Vec<Tag> = (0..n).map(|_| Tag::decode(&mut p).unwrap()).collect();
+        let get = |id| tags.iter().find(|t| t.is(id)).and_then(Tag::as_u64);
+        // Above 4 GiB: source type 4, and the size needs 64 bits.
+        assert_eq!(get(tag_id::SOURCE_TYPE), Some(4));
+        assert_eq!(get(tag_id::SOURCE_PORT), Some(50_000));
+        assert_eq!(get(ft::FILESIZE), Some(5 << 30));
+        assert_eq!(get(tag_id::ENCRYPTION), Some(0x07));
+        assert!(p.is_empty());
+
+        let files: Vec<PublishedFile> = (0..120u8)
+            .map(|i| PublishedFile {
+                hash: FileHash([i; 16]),
+                name: format!("libro {i}.epub"),
+                size: 1000 + u64::from(i),
+            })
+            .collect();
+        let kw = KadId::keyword("libro");
+        let packets = publish_key_req(kw, &files);
+        assert_eq!(packets.len(), 3, "50 + 50 + 20");
+        let mut p = &packets[2][2..];
+        assert_eq!(KadId::from_wire(p.read_array16("k").unwrap()), kw);
+        assert_eq!(p.read_u16("c").unwrap(), 20);
+        assert_eq!(
+            KadId::from_wire(p.read_array16("f").unwrap()),
+            KadId::from_hash([100; 16])
+        );
+        let n = p.read_u8("n").unwrap();
+        let tags: Vec<Tag> = (0..n).map(|_| Tag::decode(&mut p).unwrap()).collect();
+        assert_eq!(
+            tags.iter()
+                .find(|t| t.is(ft::FILENAME))
+                .and_then(|t| t.as_str()),
+            Some("libro 100.epub")
+        );
+        assert_eq!(
+            tags.iter()
+                .find(|t| t.is(ft::FILETYPE))
+                .and_then(|t| t.as_str()),
+            Some("Doc")
+        );
+
+        let mut res = BytesMut::new();
+        res.put_slice(&kw.to_wire());
+        res.put_u8(40);
+        assert_eq!(
+            parse(&packet(op::PUBLISH_RES, &res)).unwrap(),
+            KadMessage::PublishRes {
+                target: kw,
+                load: 40
+            }
+        );
     }
 }
