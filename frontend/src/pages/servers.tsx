@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileUp, Lock, MessageSquare, Plug, Plus, Server, Trash2 } from 'lucide-react'
+import { Download, FileUp, Loader2, Lock, MessageSquare, Plug, Plus, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState, PageHeader } from '@/components/page'
@@ -35,6 +35,9 @@ import { toastError } from '@/lib/mutations'
 
 const byId = (s: ServerInfo) => s.id
 
+/** The server list that aMule offers by default. */
+const DEFAULT_SERVER_MET_URL = 'https://upd.emule-security.org/server.met'
+
 export function ServersPage() {
   const queryClient = useQueryClient()
   const servers = useQuery({ queryKey: ['servers'], queryFn: api.servers })
@@ -49,11 +52,23 @@ export function ServersPage() {
 
   const connect = useMutation({ mutationFn: (id: string) => api.connect(id), onError: toastError })
   const remove = useMutation({ mutationFn: (id: string) => api.removeServer(id), onError: toastError })
+  const onImported = (r: { added: number }) =>
+    toast.success(r.added === 1 ? '1 servidor nuevo importado' : `${r.added} servidores nuevos importados`)
   const importMet = useMutation({
     mutationFn: (file: File) => api.importServerMet(file),
-    onSuccess: (r) => toast.success(`${r.added} servidores nuevos importados`),
+    onSuccess: onImported,
     onError: toastError,
   })
+  const importDefault = useMutation({
+    mutationFn: () => api.importServerMetUrl(DEFAULT_SERVER_MET_URL),
+    onSuccess: onImported,
+    onError: toastError,
+  })
+  const downloadList = (
+    <Button onClick={() => importDefault.mutate()} disabled={importDefault.isPending}>
+      {importDefault.isPending ? <Loader2 className="animate-spin" /> : <Download />} Descargar lista de servidores
+    </Button>
+  )
 
   const list = useMemo(
     () =>
@@ -76,9 +91,10 @@ export function ServersPage() {
     <div className="space-y-6 p-4 md:p-6">
       <PageHeader
         title="Servidores"
-        description="Servidores eD2k conocidos. Importa un server.met o añade uno a mano."
+        description="Servidores eD2k conocidos. Descarga la lista, importa un server.met o añade uno a mano."
         actions={
           <>
+            {list.length > 0 && downloadList}
             <input
               ref={fileInput}
               type="file"
@@ -105,8 +121,13 @@ export function ServersPage() {
       <Card className="gap-0 py-0">
         {list.length === 0 ? (
           <EmptyState icon={Server} title="No hay servidores">
-            Importa un <code>server.met</code> actualizado o añade un servidor con su IP y puerto.
-            También puedes definir <code>RUSTMULE_SERVERS</code> en el docker-compose.
+            <span className="flex flex-col items-center gap-3">
+              <span>
+                Descarga la lista de servidores para empezar. También puedes importar un <code>server.met</code>{' '}
+                o añadir uno con su IP y puerto.
+              </span>
+              {downloadList}
+            </span>
           </EmptyState>
         ) : (
           <>

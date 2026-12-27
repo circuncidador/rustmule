@@ -1,5 +1,5 @@
-//! Downloading a `nodes.dat` from a URL, without letting the URL reach
-//! anything but the public internet.
+//! Downloading a `nodes.dat` or a `server.met` from a URL, without letting
+//! the URL reach anything but the public internet.
 //!
 //! The URL comes from the web UI, so it is treated as hostile: only http and
 //! https, every address (DNS answers, IP literals, redirect targets) must be
@@ -15,8 +15,9 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Url, redirect};
 use rustmule_core::is_public_unicast;
 
-/// Largest `nodes.dat` accepted (real ones are well under 1 MiB).
-pub(crate) const MAX_NODES_DAT: usize = 4 * 1024 * 1024;
+/// Largest file accepted (real `nodes.dat` and `server.met` files are well
+/// under 1 MiB).
+pub(crate) const MAX_DOWNLOAD: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECTS: usize = 3;
 
@@ -92,6 +93,16 @@ fn chain(e: &dyn std::error::Error) -> String {
 
 /// Downloads a `nodes.dat`.
 pub(crate) async fn nodes_dat(raw: &str) -> Result<Vec<u8>, String> {
+    download(raw, "nodes.dat").await
+}
+
+/// Downloads a `server.met`.
+pub(crate) async fn server_met(raw: &str) -> Result<Vec<u8>, String> {
+    download(raw, "server.met").await
+}
+
+/// Downloads a small file (`what` names it in error messages).
+async fn download(raw: &str, what: &str) -> Result<Vec<u8>, String> {
     let url = Url::parse(raw.trim()).map_err(|e| format!("URL no válida: {e}"))?;
     check_url(&url)?;
     let client = with_root_certs(reqwest::Client::builder())
@@ -125,9 +136,9 @@ pub(crate) async fn nodes_dat(raw: &str) -> Result<Vec<u8>, String> {
     }
     if response
         .content_length()
-        .is_some_and(|n| n > MAX_NODES_DAT as u64)
+        .is_some_and(|n| n > MAX_DOWNLOAD as u64)
     {
-        return Err("el archivo es demasiado grande para ser un nodes.dat".into());
+        return Err(format!("el archivo es demasiado grande para ser un {what}"));
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -135,8 +146,8 @@ pub(crate) async fn nodes_dat(raw: &str) -> Result<Vec<u8>, String> {
         .await
         .map_err(|e| format!("falló la descarga: {}", chain(&e)))?
     {
-        if body.len() + chunk.len() > MAX_NODES_DAT {
-            return Err("el archivo es demasiado grande para ser un nodes.dat".into());
+        if body.len() + chunk.len() > MAX_DOWNLOAD {
+            return Err(format!("el archivo es demasiado grande para ser un {what}"));
         }
         body.extend_from_slice(&chunk);
     }
