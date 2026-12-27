@@ -1,5 +1,7 @@
 // Types mirror crates/rustmule-core/src/model.rs (camelCase JSON).
 
+import { UNAUTHORIZED_EVENT, password } from '@/lib/auth'
+
 export type ConnectionStatus =
   | { state: 'disconnected' }
   | { state: 'connecting'; serverId: string }
@@ -332,9 +334,13 @@ declare global {
 const android = typeof window !== 'undefined' ? window.rustmuleAndroid : undefined
 
 const BASE = (android?.apiUrl() ?? (import.meta.env.VITE_API_URL as string | undefined))?.replace(/\/$/, '') ?? ''
-/** Per-start secret of the Android app; empty in Docker. */
-const TOKEN = android?.token() ?? ''
-const withToken = (url: string) => (TOKEN ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(TOKEN)}` : url)
+/** Per-start secret of the Android app, or the password typed in this
+ *  browser; empty when the API needs none (Docker, desktop). */
+const token = () => android?.token() ?? password()
+const withToken = (url: string) => {
+  const t = token()
+  return t ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(t)}` : url
+}
 
 export class ApiError extends Error {
   readonly status: number
@@ -345,7 +351,8 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {} }
+  const t = token()
+  const init: RequestInit = { method, headers: t ? { Authorization: `Bearer ${encodeURIComponent(t)}` } : {} }
   if (body instanceof Blob || body instanceof ArrayBuffer) {
     init.body = body
     ;(init.headers as Record<string, string>)['Content-Type'] = 'application/octet-stream'
@@ -354,6 +361,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     ;(init.headers as Record<string, string>)['Content-Type'] = 'application/json'
   }
   const res = await fetch(`${BASE}/api${path}`, init)
+  if (res.status === 401) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`
     try {
@@ -421,6 +429,21 @@ export const api = {
 
   logs: (after = 0) => request<LogPage>('GET', `/logs?after=${after}`),
   logsDownloadUrl: () => withToken(`${BASE}/api/logs/download`),
+}
+
+/** Whether the API takes this password (or needs none): true, false, or
+ *  null when the server cannot be reached. */
+export async function checkPassword(candidate: string): Promise<boolean | null> {
+  const t = android?.token() ?? candidate
+  try {
+    const res = await fetch(`${BASE}/api/health`, {
+      headers: t ? { Authorization: `Bearer ${encodeURIComponent(t)}` } : {},
+    })
+    if (res.status === 401) return false
+    return res.ok ? true : null
+  } catch {
+    return null
+  }
 }
 
 export function wsUrl(): string {
