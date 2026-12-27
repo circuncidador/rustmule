@@ -153,12 +153,17 @@ public class MainActivity extends Activity {
     }
 
     private void loading(String message) {
+        // base64: with plain text, loadData takes the "#" of entities such as
+        // &#8230; for the start of a URL fragment and cuts the page there.
+        String html = "<html><head><meta charset='utf-8'></head>"
+                + "<body style='font-family:sans-serif;display:flex;height:100vh;margin:0;padding:1em;"
+                + "box-sizing:border-box;align-items:center;justify-content:center;text-align:center;color:#555'>"
+                + android.text.Html.escapeHtml(message) + "</body></html>";
         web.loadData(
-                "<html><body style='font-family:sans-serif;display:flex;height:100vh;margin:0;padding:1em;"
-                        + "align-items:center;justify-content:center;text-align:center;color:#555'>"
-                        + android.text.Html.escapeHtml(message) + "</body></html>",
+                android.util.Base64.encodeToString(
+                        html.getBytes(java.nio.charset.StandardCharsets.UTF_8), android.util.Base64.NO_WRAP),
                 "text/html; charset=utf-8",
-                "utf-8");
+                "base64");
     }
 
     /** Opens the computer's rustmule once it answers; offers to retry or to
@@ -232,11 +237,7 @@ public class MainActivity extends Activity {
                 } else if (attempt < 60) {
                     main.postDelayed(() -> waitForBackend(attempt + 1), 500);
                 } else {
-                    web.loadData(
-                            "<html><body style='font-family:sans-serif;padding:2em;color:#555'>"
-                                    + "rustmule no ha arrancado. Ciérralo desde la notificación y vuelve a abrirlo.</body></html>",
-                            "text/html; charset=utf-8",
-                            "utf-8");
+                    loading("rustmule no ha arrancado. Ciérralo desde la notificación y vuelve a abrirlo.");
                 }
             });
         }, "rustmule-wait").start();
