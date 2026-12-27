@@ -92,6 +92,15 @@ de una herramienta así:
   completa de rustmule, idéntica byte a byte.
 - Cola de descargas, importación de `server.met`, fuentes conectadas por
   descarga y velocidades totales en la barra de estado.
+- **Histórico** de descargas terminadas, **«Limpiar completadas»** sin tocar
+  los archivos y **selección múltiple** para pausar, cancelar, quitar, borrar o
+  desbanear varias cosas de golpe en todas las listas.
+- **Comentarios y valoraciones como eMule** (de «Falso o corrupto» a
+  «Excelente», con 50 caracteres de texto): los tuyos se envían a quien se baja
+  el fichero de ti, se publican en Kad y la valoración se anuncia al servidor;
+  los de otros llegan de las fuentes y se buscan en Kad. Los resultados de
+  búsqueda con información adicional (artista, álbum, duración, códec,
+  valoración del servidor) muestran un icono para leerla.
 - **Descargas** desde otros clientes con conexiones **ofuscadas obligatorias**.
   Cada parte de 9,28 MB se verifica con MD4 contra el *hashset* del fichero
   (que a su vez se comprueba contra el hash del enlace). Retoma tras un
@@ -455,6 +464,23 @@ Kad usa el puerto UDP de rustmule (`RUSTMULE_UDP_PORT`). Como no recibe
 peticiones de otros nodos, funciona aunque ese puerto no esté abierto en el
 router.
 
+### Comentarios y valoraciones
+
+Como en eMule, cada fichero que tienes (descargando, compartido o en el
+histórico) se puede valorar: **Falso o corrupto, Malo, Normal, Bueno o
+Excelente**, con un comentario de hasta 50 caracteres. Sirve sobre todo para
+avisar de los *fakes*.
+
+- Tu valoración se envía a quien se baja ese fichero de ti, se publica en Kad
+  (cada 24 h, cifrado, aunque no tengas HighID) y la puntuación va al servidor
+  con el resto de tus compartidos.
+- Las de otros llegan solas de las fuentes de las que descargas y se buscan en
+  Kad al empezar cada descarga o con **Buscar en Kad** en la ventana de
+  comentarios. Se guardan solo en memoria y se tratan como texto no fiable.
+- En **Buscar**, el icono de papel con texto abre la información adicional del
+  resultado (artista, álbum, duración, bitrate, códec, formato y valoración del
+  servidor) y sus comentarios.
+
 ### Subidas
 
 Todo lo que hay en `incoming` y en las carpetas compartidas se anuncia al
@@ -556,6 +582,11 @@ de una red privada o de Tailscale.
 | POST | `/downloads/{hash}/pause` · `/resume` | Pausar · reanudar |
 | GET | `/shared` · POST `/shared/rescan` | Compartidos, con lo subido de cada uno |
 | GET | `/uploads` | Subidas en curso y cola de espera |
+| POST | `/downloads/clear-completed` | Quitar las completadas de la lista (no borra archivos) |
+| GET · DELETE | `/history` | Histórico de descargas · vaciarlo |
+| POST | `/history/remove` | Quitar entradas del histórico (`{"hashes": [...]}`) |
+| GET · PUT | `/comments/{hash}` | Comentarios de un fichero · poner el tuyo (`{rating, comment}`) |
+| POST | `/comments/{hash}/search` | Buscar comentarios en Kad (`{size}`) |
 | GET · PUT | `/settings` | Ajustes editables, con bloqueos y límites · cambiar (solo los campos enviados) |
 | GET | `/security` | Estado de seguridad: túnel, puerto, contadores, baneos |
 | DELETE | `/security/bans/{ip}` | Retirar un baneo |
