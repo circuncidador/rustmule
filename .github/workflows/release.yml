@@ -184,3 +184,14 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
       - name: Check the result
         run: docker buildx imagetools inspect "ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.release-please.outputs.version }}"
+
+  # The Android APK, attached to the release.
+  android:
+    needs: [release-please, test]
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/android.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+    secrets: inherit

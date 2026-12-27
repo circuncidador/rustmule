@@ -1,0 +1,110 @@
+name: Android
+
+# Builds the APK: the same rustmuled binary (for 64-bit ARM Android) and the
+# same web UI, wrapped in the small app in android/. On pull requests that
+# touch them, and by hand; the release workflow calls it to attach the APK to
+# each release.
+on:
+  pull_request:
+    paths:
+      - android/**
+      - crates/**
+      - frontend/**
+      - Cargo.toml
+      - Cargo.lock
+      - version.txt
+      - .github/workflows/android.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release to attach the APK to (empty = none)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # Optional: sign with your own key so updates install over the old app.
+      # Without these secrets the APK is signed with a throwaway debug key.
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build rustmuled for Android (arm64-v8a)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk --platform 26 -t arm64-v8a build --release --locked -p rustmuled
+          # An executable shipped as lib*.so: Android lets apps run it from
+          # their native library folder.
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/rustmuled \
+             android/app/src/main/jniLibs/arm64-v8a/librustmuled.so
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the web UI into the APK assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npx vite build --base ./ --outDir ../android/app/src/main/assets --emptyOutDir
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Signing key
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Signing with the release key"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: the APK is signed with a debug key and will not update over a previous install"
+          fi
+      - name: Build the APK
+        run: gradle -p android assembleRelease --no-daemon --stacktrace
+      - name: Name it after the version
+        id: apk
+        run: |
+          version="$(cat version.txt)"
+          out="rustmule-${version}-arm64.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$out"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rustmule-apk
+          path: ${{ steps.apk.outputs.file }}
+          if-no-files-found: error
+      - name: Attach to the release
+        if: inputs.tag
+        run: gh release upload "$TAG" "$FILE" --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          FILE: ${{ steps.apk.outputs.file }}
