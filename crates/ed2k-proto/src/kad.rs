@@ -73,6 +73,8 @@ pub mod op {
     pub const PUBLISH_KEY_REQ: u8 = 0x43;
     /// Publish a source.
     pub const PUBLISH_SOURCE_REQ: u8 = 0x44;
+    /// Publish our rating and comment of a file.
+    pub const PUBLISH_NOTES_REQ: u8 = 0x45;
     /// A node stored what we published.
     pub const PUBLISH_RES: u8 = 0x4B;
     /// Ping.
@@ -103,6 +105,10 @@ pub mod tag_id {
     pub const SOURCE_UPORT: u8 = 0xFC;
     /// Crypt-layer bits of a source.
     pub const ENCRYPTION: u8 = 0xF3;
+    /// File comment (notes).
+    pub const DESCRIPTION: u8 = 0x0B;
+    /// File rating, 1–5 (notes).
+    pub const FILE_RATING: u8 = 0xF7;
     /// Hello options: UDP firewalled, TCP firewalled, ack requested.
     pub const KAD_MISC_OPTIONS: u8 = 0xF2;
 }
@@ -692,6 +698,97 @@ pub fn source_result(a: &SearchAnswer) -> Option<KadSource> {
     })
 }
 
+/// Someone's rating and comment of a file, from a Kad notes search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KadNote {
+    /// Kad ID of who published it.
+    pub publisher: KadId,
+    /// File name as they have it (untrusted).
+    pub name: String,
+    /// 0 not rated, 1 fake … 5 excellent.
+    pub rating: u8,
+    /// Comment, cleaned.
+    pub comment: String,
+}
+
+/// `SEARCH_NOTES_REQ`: ratings and comments others published for the file.
+#[must_use]
+pub fn search_notes_req(hash: FileHash, size: u64) -> (KadId, Vec<u8>) {
+    let target = KadId::from_hash(hash.0);
+    let mut b = BytesMut::with_capacity(24);
+    b.put_slice(&target.to_wire());
+    b.put_u64_le(size);
+    (target, packet(op::SEARCH_NOTES_REQ, &b))
+}
+
+/// `PUBLISH_NOTES_REQ`: our rating (0–5) and comment of a shared file, under
+/// our Kad ID, like eMule.
+#[must_use]
+pub fn publish_notes_req(
+    file: &PublishedFile,
+    publisher: KadId,
+    rating: u8,
+    comment: &str,
+) -> (KadId, Vec<u8>) {
+    let target = KadId::from_hash(file.hash.0);
+    let mut b = BytesMut::new();
+    b.put_slice(&target.to_wire());
+    b.put_slice(&publisher.to_wire());
+    let mut tags = vec![Tag::id(ft::FILENAME, TagValue::Str(file.name.clone()))];
+    if (1..=crate::peer::MAX_RATING).contains(&rating) {
+        tags.push(var_int(tag_id::FILE_RATING, u64::from(rating)));
+    }
+    let comment = crate::peer::clean_comment(comment);
+    if !comment.is_empty() {
+        tags.push(Tag::id(tag_id::DESCRIPTION, TagValue::Str(comment)));
+    }
+    tags.push(var_int(ft::FILESIZE, file.size));
+    put_tags(&mut b, &tags);
+    (target, packet(op::PUBLISH_NOTES_REQ, &b))
+}
+
+/// A notes search answer as a [`KadNote`] (`None` when it has neither a
+/// rating nor a comment, e.g. a source answer for the same file).
+#[must_use]
+pub fn note_result(a: &SearchAnswer) -> Option<KadNote> {
+    let mut name = String::new();
+    let mut rating = 0u8;
+    let mut comment = String::new();
+    for t in &a.tags {
+        let tag::TagName::Id(id) = t.name else {
+            continue;
+        };
+        match id {
+            ft::FILENAME => {
+                name = t
+                    .as_str()
+                    .map(|s| s.chars().take(255).collect())
+                    .unwrap_or_default();
+            }
+            tag_id::FILE_RATING => {
+                rating = t
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .filter(|v| *v <= crate::peer::MAX_RATING)
+                    .unwrap_or(0);
+            }
+            tag_id::DESCRIPTION => {
+                comment = t
+                    .as_str()
+                    .map(crate::peer::clean_comment)
+                    .unwrap_or_default();
+            }
+            _ => {}
+        }
+    }
+    (rating != 0 || !comment.is_empty()).then_some(KadNote {
+        publisher: a.answer,
+        name,
+        rating,
+        comment,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Obfuscation
 // ---------------------------------------------------------------------------
@@ -1102,5 +1199,43 @@ mod tests {
                 load: 40
             }
         );
+    }
+
+    #[test]
+    fn notes_publish_and_parse() {
+        let f = PublishedFile {
+            hash: FileHash([0x31; 16]),
+            name: "peli.avi".into(),
+            size: 700_000_000,
+        };
+        let me = KadId(42);
+        let (target, pkt) = publish_notes_req(&f, me, 1, "fake: es otra cosa");
+        assert_eq!(target, KadId::from_hash(f.hash.0));
+        assert_eq!(&pkt[..2], &[OP_KADEMLIA, op::PUBLISH_NOTES_REQ]);
+        let mut p = &pkt[2..];
+        assert_eq!(KadId::from_wire(p.read_array16("t").unwrap()), target);
+        assert_eq!(KadId::from_wire(p.read_array16("p").unwrap()), me);
+        let n = p.read_u8("n").unwrap();
+        let tags: Vec<Tag> = (0..n).map(|_| Tag::decode(&mut p).unwrap()).collect();
+        // A node answers a notes search with those same tags.
+        let note = note_result(&SearchAnswer { answer: me, tags }).unwrap();
+        assert_eq!(
+            note,
+            KadNote {
+                publisher: me,
+                name: "peli.avi".into(),
+                rating: 1,
+                comment: "fake: es otra cosa".into()
+            }
+        );
+        // A source answer for the same file is not a note.
+        let src = SearchAnswer {
+            answer: me,
+            tags: vec![Tag::id(tag_id::SOURCE_TYPE, TagValue::U8(1))],
+        };
+        assert!(note_result(&src).is_none());
+        let (_, q) = search_notes_req(f.hash, f.size);
+        assert_eq!(&q[..2], &[OP_KADEMLIA, op::SEARCH_NOTES_REQ]);
+        assert_eq!(q.len(), 2 + 16 + 8);
     }
 }

@@ -122,6 +122,8 @@ pub struct OfferedFile {
     pub name: String,
     /// Size in bytes.
     pub size: u64,
+    /// Our rating of it, 1–5 (0 = not rated), sent like eMule does.
+    pub rating: u8,
 }
 
 /// Messages a client sends to a server.
@@ -195,6 +197,14 @@ pub struct SearchResult {
     pub bitrate: Option<u32>,
     /// Codec, if tagged.
     pub codec: Option<String>,
+    /// Media album, if tagged.
+    pub album: Option<String>,
+    /// Media title, if tagged.
+    pub title: Option<String>,
+    /// Users' rating, 1 (fake) to 5 (excellent), if any.
+    pub rating: Option<u8>,
+    /// File format (extension) as the publisher tagged it.
+    pub format: Option<String>,
 }
 
 /// A peer that has (part of) a file.
@@ -315,6 +325,9 @@ impl ClientToServer {
                     b.put_u16_le(*port);
                     let mut tags = vec![Tag::id(ft::FILENAME, TagValue::Str(f.name.clone()))];
                     push_size_tags(&mut tags, f.size);
+                    if (1..=5).contains(&f.rating) {
+                        tags.push(Tag::id(ft::FILERATING, TagValue::U8(f.rating)));
+                    }
                     tag::encode_list(&tags, &mut b);
                 }
                 cs::OFFER_FILES
@@ -680,6 +693,10 @@ pub(crate) fn result_from_tags(
         length_secs: None,
         bitrate: None,
         codec: None,
+        album: None,
+        title: None,
+        rating: None,
+        format: None,
     };
     let mut size_lo: Option<u64> = None;
     let mut size_hi: Option<u64> = None;
@@ -710,6 +727,16 @@ pub(crate) fn result_from_tags(
             ft::MEDIA_LENGTH => r.length_secs = as_u32(t),
             ft::MEDIA_BITRATE => r.bitrate = as_u32(t),
             ft::MEDIA_CODEC => r.codec = t.as_str().map(str::to_owned),
+            ft::MEDIA_ALBUM => r.album = t.as_str().map(str::to_owned),
+            ft::MEDIA_TITLE => r.title = t.as_str().map(str::to_owned),
+            ft::FILEFORMAT => r.format = t.as_str().map(str::to_owned),
+            // Servers send the average as eMule reads it: low nibble / 3.
+            ft::FILERATING => {
+                r.rating = t
+                    .as_u64()
+                    .and_then(|v| u8::try_from((v & 0xF) / 3).ok())
+                    .filter(|v| (1..=5).contains(v));
+            }
             _ => {}
         }
     }
