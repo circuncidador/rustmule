@@ -15,6 +15,7 @@ mod kad;
 mod listener;
 pub mod model;
 mod netguard;
+mod notes;
 mod partmap;
 mod peer_session;
 mod persist;

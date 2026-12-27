@@ -5,7 +5,9 @@
 //! no node adds it to its routing table, routes searches through it or
 //! stores anything on it. It asks, and while sharing is on and our TCP port
 //! is reachable it stores on the closest nodes that it has each shared file
-//! (as a source) and under which keywords it can be found, like eMule.
+//! (as a source) and under which keywords it can be found, like eMule. Our
+//! ratings and comments of shared files are published as notes, and other
+//! people's notes are searched for downloads and on request.
 //!
 //! Privacy and safety rules, enforced here:
 //! - Only nodes that support obfuscation (Kad version 6+) are used, and
@@ -76,6 +78,12 @@ const PUBLISH_LOOKUP_LIFETIME: Duration = Duration::from_secs(60);
 const PUBLISH_NODES: usize = 10;
 /// Files published under one keyword (eMule's limit).
 const MAX_FILES_PER_KEYWORD: usize = 150;
+/// Notes are published again after this (eMule: 24 h).
+const REPUBLISH_NOTES: Duration = Duration::from_secs(24 * 60 * 60);
+/// Notes searches running at once.
+const MAX_NOTE_LOOKUPS: usize = 3;
+/// The same file's notes are not searched again before this.
+const NOTES_EVERY: Duration = Duration::from_secs(10 * 60);
 /// Name of our saved contacts, in the data folder.
 pub(crate) const NODES_FILE: &str = "nodes.dat";
 /// Contacts written to it.
@@ -100,6 +108,8 @@ enum Purpose {
         what: Published,
         packets: Vec<Vec<u8>>,
     },
+    /// Other people's ratings and comments of a file.
+    Notes { hash: FileHash, packet: Vec<u8> },
 }
 
 /// What a publish lookup stores.
@@ -107,12 +117,16 @@ enum Purpose {
 enum Published {
     Source(FileHash),
     Keyword(String),
+    Notes(FileHash),
 }
 
-/// What we may publish, from the engine: only while sharing is on and our
-/// TCP port is reachable.
+/// What we may publish, from the engine, while sharing is on. `files` (as
+/// sources and keywords) is empty unless our TCP port is reachable; notes
+/// do not need that.
 pub(crate) struct Publishing {
     pub(crate) files: Vec<kad::PublishedFile>,
+    /// Shared files we rated or commented: the file, rating and comment.
+    pub(crate) notes: Vec<(kad::PublishedFile, u8, String)>,
     pub(crate) user_hash: [u8; 16],
     pub(crate) tcp_port: u16,
     pub(crate) crypt: u8,
@@ -187,6 +201,8 @@ pub(crate) enum Delivery {
     Sources(FileHash, Vec<KadSource>),
     /// A publish lookup ended: what, and on how many nodes it was stored.
     Published(String, usize),
+    /// Notes found for a file.
+    Notes(FileHash, Vec<kad::KadNote>),
 }
 
 #[derive(Default)]
@@ -202,6 +218,8 @@ struct State {
     source_rounds: HashMap<FileHash, Instant>,
     sources_published: HashMap<FileHash, Instant>,
     keywords_published: HashMap<String, Instant>,
+    notes_published: HashMap<FileHash, Instant>,
+    note_rounds: HashMap<FileHash, Instant>,
     outbox: Vec<(SocketAddrV4, Vec<u8>)>,
     deliveries: Vec<Delivery>,
     dirty: bool,
@@ -352,6 +370,54 @@ impl Kad {
         true
     }
 
+    /// Starts a search for other people's notes of a file, unless one ran
+    /// recently (or `force`, when the user asks). False when not connected
+    /// or busy.
+    pub(crate) fn search_notes(&self, hash: FileHash, size: u64, force: bool) -> bool {
+        let mut st = self.st();
+        if Self::state_of(&st) != KadState::Connected {
+            return false;
+        }
+        let running = st
+            .lookups
+            .iter()
+            .filter(|l| matches!(l.purpose, Purpose::Notes { .. }))
+            .count();
+        let busy = st
+            .lookups
+            .iter()
+            .any(|l| matches!(&l.purpose, Purpose::Notes { hash: h, .. } if *h == hash));
+        let recent = st
+            .note_rounds
+            .get(&hash)
+            .is_some_and(|t| t.elapsed() < NOTES_EVERY);
+        if busy || running >= MAX_NOTE_LOOKUPS || (recent && !force) {
+            return false;
+        }
+        if st.note_rounds.len() > 10_000 {
+            st.note_rounds.clear();
+        }
+        st.note_rounds.insert(hash, Instant::now());
+        let (target, packet) = kad::search_notes_req(hash, size);
+        let seeds = Self::closest(&st, target, 50);
+        st.lookups
+            .push(Lookup::new(Purpose::Notes { hash, packet }, target, seeds));
+        true
+    }
+
+    /// A notes search for the file is running.
+    pub(crate) fn searching_notes(&self, hash: &FileHash) -> bool {
+        self.st()
+            .lookups
+            .iter()
+            .any(|l| matches!(&l.purpose, Purpose::Notes { hash: h, .. } if h == hash))
+    }
+
+    /// Our note of the file changed: publish it again soon.
+    pub(crate) fn note_changed(&self, hash: &FileHash) {
+        self.st().notes_published.remove(hash);
+    }
+
     /// Contacts to save: responsive ones first, closest to us within each group.
     pub(crate) fn contacts_to_save(&self) -> Vec<KadContact> {
         let st = self.st();
@@ -495,6 +561,7 @@ impl Kad {
                         let what = match what {
                             Published::Source(h) => format!("source {h}"),
                             Published::Keyword(k) => format!("keyword «{k}»"),
+                            Published::Notes(h) => format!("notes {h}"),
                         };
                         st.deliveries
                             .push(Delivery::Published(what, l.answers.len()));
@@ -529,9 +596,9 @@ impl Kad {
             // Ask the nodes close enough to hold the value, or store on them.
             let (packets, answer): (&[Vec<u8>], u8) = match &l.purpose {
                 Purpose::Node => (&[], 0),
-                Purpose::Keyword { packet, .. } | Purpose::Source { packet, .. } => {
-                    (std::slice::from_ref(packet), op::SEARCH_RES)
-                }
+                Purpose::Keyword { packet, .. }
+                | Purpose::Source { packet, .. }
+                | Purpose::Notes { packet, .. } => (std::slice::from_ref(packet), op::SEARCH_RES),
                 Purpose::Publish { packets, .. } => (packets, op::PUBLISH_RES),
             };
             if !packets.is_empty() {
@@ -573,14 +640,21 @@ impl Kad {
         let running = st
             .lookups
             .iter()
-            .filter(|l| matches!(l.purpose, Purpose::Publish { .. }))
+            .filter(|l| {
+                matches!(&l.purpose, Purpose::Publish { what, .. } if !matches!(what, Published::Notes(_)))
+            })
             .count();
         // Forget files and keywords we no longer share.
         let shared: HashSet<FileHash> = p.files.iter().map(|f| f.hash).collect();
         st.sources_published.retain(|h, _| shared.contains(h));
+        let noted: HashSet<FileHash> = p.notes.iter().map(|(f, ..)| f.hash).collect();
+        st.notes_published.retain(|h, _| noted.contains(h));
+        // Notes go on their own: a slow keyword must not hold them back.
+        self.schedule_notes(st, p);
         if running >= MAX_PUBLISH_LOOKUPS {
             return;
         }
+
         let busy = |st: &State, what: &Published| {
             st.lookups
                 .iter()
@@ -634,6 +708,39 @@ impl Kad {
                 Purpose::Publish {
                     what: Published::Keyword(word),
                     packets: kad::publish_key_req(target, &files),
+                },
+                target,
+                seeds,
+            ));
+        }
+    }
+
+    /// Publishes our next rating and comment that is due, one at a time.
+    fn schedule_notes(&self, st: &mut State, p: &Publishing) {
+        let running = st.lookups.iter().any(|l| {
+            matches!(
+                &l.purpose,
+                Purpose::Publish {
+                    what: Published::Notes(_),
+                    ..
+                }
+            )
+        });
+        if running {
+            return;
+        }
+        if let Some((f, rating, comment)) = p.notes.iter().find(|(f, ..)| {
+            st.notes_published
+                .get(&f.hash)
+                .is_none_or(|t| t.elapsed() > REPUBLISH_NOTES)
+        }) {
+            let (target, packet) = kad::publish_notes_req(f, self.id, *rating, comment);
+            st.notes_published.insert(f.hash, Instant::now());
+            let seeds = Self::closest(st, target, 50);
+            st.lookups.push(Lookup::new(
+                Purpose::Publish {
+                    what: Published::Notes(f.hash),
+                    packets: vec![packet],
                 },
                 target,
                 seeds,
@@ -752,6 +859,13 @@ impl Kad {
                     }
                     match &l.purpose {
                         Purpose::Publish { .. } => {}
+                        Purpose::Notes { hash, .. } => {
+                            let notes: Vec<kad::KadNote> =
+                                fresh.into_iter().filter_map(kad::note_result).collect();
+                            if !notes.is_empty() {
+                                out.push(Delivery::Notes(*hash, notes));
+                            }
+                        }
                         Purpose::Keyword { search, .. } => {
                             let results: Vec<SearchResult> =
                                 fresh.into_iter().filter_map(kad::keyword_result).collect();
@@ -851,6 +965,7 @@ fn deliver(engine: &Engine, deliveries: Vec<Delivery>) {
             Delivery::Published(what, nodes) => {
                 engine.log("info", format!("Kad: published {what} on {nodes} nodes"));
             }
+            Delivery::Notes(hash, notes) => engine.on_kad_notes(hash, notes),
         }
     }
 }

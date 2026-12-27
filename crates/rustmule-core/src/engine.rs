@@ -15,14 +15,15 @@ use crate::config::Config;
 use crate::downloads::DownloadManager;
 use crate::error::{EngineError, Result};
 use crate::model::{
-    AddDownload, ConnectionStatus, DownloadInfo, DownloadState, Event, HashingProgress, KadStatus,
-    SearchEntry, SearchInfo, SearchRequest, SearchState, SecurityCounters, SecurityStatus,
-    ServerInfo, ServerMessage, SharedFileInfo, Status, TunnelStatus, UploadsView,
+    AddDownload, ConnectionStatus, DownloadInfo, DownloadState, Event, FileComments, FileNote,
+    HashingProgress, HistoryEntry, KadStatus, NoteOrigin, RemoteNote, SearchEntry, SearchInfo,
+    SearchRequest, SearchState, SecurityCounters, SecurityStatus, ServerInfo, ServerMessage,
+    SharedFileInfo, Status, TunnelStatus, UploadsView,
 };
 use crate::netguard::NetGuard;
 use crate::settings::{self, FixedSettings, SETTINGS_FILE, Settings, SettingsUpdate, SettingsView};
 use crate::storage::Storage;
-use crate::{kad, listener, persist, server_conn, shared, upload};
+use crate::{kad, listener, notes, persist, server_conn, shared, upload};
 
 const MAX_SERVER_MESSAGES: usize = 200;
 const MAX_SEARCHES: usize = 20;
@@ -36,6 +37,8 @@ const SOURCE_REQUERY_INTERVAL: Duration = Duration::from_secs(20 * 60);
 const SOURCE_REQUEST_SPACING: Duration = Duration::from_secs(2);
 /// Files offered right after login; servers cap this anyway.
 const MAX_OFFERED_FILES: usize = 300;
+/// Finished downloads kept in the history.
+const MAX_HISTORY: usize = 10_000;
 /// Sources asked for right after login.
 const MAX_SOURCE_REQUESTS_AT_LOGIN: usize = 15;
 const SCHEDULE_INTERVAL: Duration = Duration::from_secs(2);
@@ -68,6 +71,8 @@ struct Inner {
     kad: kad::Kad,
     /// Upload slots, queue and speed limit.
     uploads: upload::Uploads,
+    /// File comments and ratings.
+    notes: notes::Notes,
 }
 
 struct ConnHandle {
@@ -92,6 +97,8 @@ struct State {
     udp_status: HashMap<SocketAddrV4, crate::global_search::CachedStatus>,
     downloads: Vec<DownloadInfo>,
     shared: Vec<SharedFileInfo>,
+    /// Finished downloads, newest first.
+    history: Vec<HistoryEntry>,
     /// Shared files by hash, for the uploader.
     served: Arc<shared::ServedIndex>,
     hashing: Option<HashingProgress>,
@@ -174,6 +181,20 @@ impl Engine {
         }
         let downloads: Vec<DownloadInfo> =
             persist::load(&data_dir, persist::DOWNLOADS).unwrap_or_default();
+        let mut history: Vec<HistoryEntry> =
+            persist::load(&data_dir, persist::HISTORY).unwrap_or_default();
+        // Downloads that finished before the history existed.
+        for d in downloads
+            .iter()
+            .filter(|d| d.state == DownloadState::Complete)
+        {
+            if !history.iter().any(|h| h.hash == d.hash) {
+                history.push(history_entry(d, d.added_at));
+            }
+        }
+        history.sort_by_key(|h| std::cmp::Reverse(h.completed_at));
+        history.truncate(MAX_HISTORY);
+        let notes = notes::Notes::load(data_dir.clone());
 
         // Kad: contacts saved last time, checked like any other address. The
         // node ID is new every run: nothing ties two sessions together.
@@ -215,6 +236,7 @@ impl Engine {
                 state: Mutex::new(State {
                     servers,
                     downloads,
+                    history,
                     next_search_id: 1,
                     ..State::default()
                 }),
@@ -223,6 +245,7 @@ impl Engine {
                 scan_running: AtomicBool::new(false),
                 kad,
                 uploads,
+                notes,
             }),
         };
         engine.save_servers();
@@ -1008,10 +1031,8 @@ impl Engine {
             return None;
         }
         let forwarded = self.inner.forwarded_port.load(Ordering::Acquire) != 0;
-        if self.public_addr().is_none() && !forwarded {
-            return None;
-        }
-        let files: Vec<ed2k_proto::kad::PublishedFile> = self
+        let reachable = self.public_addr().is_some() || forwarded;
+        let shared: Vec<ed2k_proto::kad::PublishedFile> = self
             .state()
             .shared
             .iter()
@@ -1021,8 +1042,19 @@ impl Engine {
                 size: f.size,
             })
             .collect();
-        (!files.is_empty()).then(|| kad::Publishing {
+        // Notes need no reachable port: they are not a source.
+        let mine = self.inner.notes.all_mine();
+        let notes: Vec<(ed2k_proto::kad::PublishedFile, u8, String)> = shared
+            .iter()
+            .filter_map(|f| {
+                mine.get(&f.hash)
+                    .map(|n| (f.clone(), n.rating, n.comment.clone()))
+            })
+            .collect();
+        let files = if reachable { shared } else { Vec::new() };
+        (!files.is_empty() || !notes.is_empty()).then(|| kad::Publishing {
             files,
+            notes,
             user_hash: self.inner.user_hash.0,
             tcp_port: self.tcp_port(),
             crypt: cfg.obfuscation.crypt_flags(),
@@ -1263,6 +1295,7 @@ impl Engine {
         st.searches.get(&id).cloned().map(|mut s| {
             for r in &mut s.results {
                 r.known = known.contains(&r.hash);
+                r.comments = self.inner.notes.remote_count(&r.hash);
             }
             s
         })
@@ -1314,9 +1347,183 @@ impl Engine {
                 } else if d.state == DownloadState::Complete {
                     d.transferred = d.size;
                 }
+                d.my_rating = self.inner.notes.mine(&d.hash).map_or(0, |n| n.rating);
+                d.comments = self.inner.notes.remote_count(&d.hash);
                 d
             })
             .collect()
+    }
+
+    // -- history -------------------------------------------------------------
+
+    /// Removes finished downloads from the transfer list. Their files stay
+    /// in incoming and they stay in the history. Returns how many.
+    pub fn clear_completed(&self) -> usize {
+        let removed = {
+            let mut st = self.state();
+            let before = st.downloads.len();
+            st.downloads.retain(|d| d.state != DownloadState::Complete);
+            before - st.downloads.len()
+        };
+        if removed > 0 {
+            self.save_downloads();
+            self.emit(Event::DownloadsChanged);
+            self.emit_status();
+        }
+        removed
+    }
+
+    /// Finished downloads, newest first.
+    #[must_use]
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        let mut list = self.state().history.clone();
+        for h in &mut list {
+            h.my_rating = self.inner.notes.mine(&h.hash).map_or(0, |n| n.rating);
+            h.comments = self.inner.notes.remote_count(&h.hash);
+        }
+        list
+    }
+
+    /// Removes entries from the history (the files are not touched). Returns
+    /// how many were removed.
+    pub fn remove_history(&self, hashes: &[FileHash]) -> usize {
+        let removed = {
+            let mut st = self.state();
+            let before = st.history.len();
+            st.history.retain(|h| !hashes.contains(&h.hash));
+            before - st.history.len()
+        };
+        if removed > 0 {
+            self.save_history();
+            self.emit(Event::HistoryChanged);
+        }
+        removed
+    }
+
+    /// Empties the history. Returns how many entries it had.
+    pub fn clear_history(&self) -> usize {
+        let removed = std::mem::take(&mut self.state().history).len();
+        self.save_history();
+        self.emit(Event::HistoryChanged);
+        removed
+    }
+
+    fn save_history(&self) {
+        let history = self.state().history.clone();
+        persist::save_in_background(&self.config().data_dir, persist::HISTORY, history);
+    }
+
+    // -- comments ------------------------------------------------------------
+
+    /// Comments and ratings of a file: ours and other people's.
+    #[must_use]
+    pub fn comments(&self, hash: FileHash) -> FileComments {
+        self.inner
+            .notes
+            .comments(hash, self.inner.kad.searching_notes(&hash))
+    }
+
+    /// Sets (rating 0–5, comment up to 50 characters) or clears our note of
+    /// a file. It is sent to whoever downloads it from us, published in Kad
+    /// and given to the server as the file's rating.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::InvalidInput`] for a rating above 5.
+    pub fn set_comment(&self, hash: FileHash, rating: u8, comment: &str) -> Result<FileComments> {
+        self.inner
+            .notes
+            .set_mine(hash, rating, comment)
+            .map_err(EngineError::InvalidInput)?;
+        self.inner.kad.note_changed(&hash);
+        if self.state().shared.iter().any(|f| f.hash == hash) {
+            self.offer_shared_now();
+        }
+        self.emit(Event::CommentsChanged { hash });
+        self.emit(Event::DownloadsChanged);
+        self.emit(Event::SharedChanged);
+        self.emit(Event::HistoryChanged);
+        Ok(self.comments(hash))
+    }
+
+    /// Searches Kad for other people's notes of a file.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::InvalidInput`] when Kad is not connected or a search
+    /// for it is already running.
+    pub fn search_comments(&self, hash: FileHash, size: u64) -> Result<()> {
+        if size == 0 {
+            return Err(EngineError::InvalidInput("tamaño no válido".into()));
+        }
+        if !self.inner.kad.is_connected() {
+            return Err(EngineError::InvalidInput(
+                "Kad no está conectado: conéctalo para buscar comentarios".into(),
+            ));
+        }
+        if !self.inner.kad.search_notes(hash, size, true) {
+            return Err(EngineError::InvalidInput(
+                "ya se están buscando comentarios; espera unos segundos".into(),
+            ));
+        }
+        self.emit(Event::CommentsChanged { hash });
+        Ok(())
+    }
+
+    /// Our note of a file, for the uploader.
+    pub(crate) fn my_note(&self, hash: &FileHash) -> Option<FileNote> {
+        self.inner.notes.mine(hash)
+    }
+
+    /// A source sent its rating and comment of the file we download from it.
+    pub(crate) fn on_peer_note(
+        &self,
+        hash: FileHash,
+        user: ed2k_proto::UserHash,
+        nick: Option<&str>,
+        rating: u8,
+        comment: String,
+    ) {
+        let name = self
+            .state()
+            .downloads
+            .iter()
+            .find(|d| d.hash == hash)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        let note = notes::from_peer(nick, name, rating, comment, now_secs());
+        if self
+            .inner
+            .notes
+            .add_remote(hash, format!("peer:{user}"), note)
+        {
+            tracing::info!(%hash, rating, "comment received from a source");
+            self.emit(Event::CommentsChanged { hash });
+            self.emit(Event::DownloadsChanged);
+        }
+    }
+
+    pub(crate) fn on_kad_notes(&self, hash: FileHash, notes: Vec<ed2k_proto::kad::KadNote>) {
+        let mut changed = false;
+        for n in notes {
+            let note = RemoteNote {
+                origin: NoteOrigin::Kad,
+                from: "Kad".to_owned(),
+                name: n.name,
+                rating: n.rating,
+                comment: n.comment,
+                at: now_secs(),
+            };
+            changed |=
+                self.inner
+                    .notes
+                    .add_remote(hash, format!("kad:{:032x}", n.publisher.0), note);
+        }
+        if changed {
+            self.emit(Event::CommentsChanged { hash });
+            self.emit(Event::DownloadsChanged);
+            self.emit(Event::HistoryChanged);
+        }
     }
 
     /// Adds a file to the download queue and starts looking for it.
@@ -1378,6 +1585,8 @@ impl Engine {
                 file_name: None,
                 error: None,
                 added_at: now_secs(),
+                my_rating: 0,
+                comments: 0,
             };
             st.downloads.push(info.clone());
             info
@@ -1390,6 +1599,7 @@ impl Engine {
         self.emit(Event::DownloadsChanged);
         self.emit_status();
         self.inner.kad.search_sources(info.hash, info.size, true);
+        self.inner.kad.search_notes(info.hash, info.size, false);
         // Best effort: periodic requery covers the disconnected case.
         let _ = self.send_now(ClientToServer::GetSources {
             hash,
@@ -1526,7 +1736,14 @@ impl Engine {
                         d.file_name = Some(file_name.clone());
                         d.error = None;
                     }
+                    if let Some(d) = st.downloads.iter().find(|d| d.hash == hash).cloned() {
+                        st.history.retain(|h| h.hash != hash);
+                        st.history.insert(0, history_entry(&d, now_secs()));
+                        st.history.truncate(MAX_HISTORY);
+                    }
                 }
+                engine.save_history();
+                engine.emit(Event::HistoryChanged);
                 engine.log("info", format!("download complete: {file_name}"));
                 engine.save_downloads();
                 engine.emit(Event::DownloadsChanged);
@@ -1867,6 +2084,8 @@ impl Engine {
         let mut files = self.state().shared.clone();
         for f in &mut files {
             (f.uploaded, f.requests) = self.inner.uploads.file_stats(&f.hash);
+            f.my_rating = self.inner.notes.mine(&f.hash).map_or(0, |n| n.rating);
+            f.comments = self.inner.notes.remote_count(&f.hash);
         }
         files
     }
@@ -2000,13 +2219,28 @@ impl Engine {
         });
     }
 
-    /// Files we announce to the server: none while sharing is off.
+    /// Files we announce to the server, with our ratings: none while sharing
+    /// is off.
     fn offer_list(&self, shared: &[SharedFileInfo]) -> Vec<OfferedFile> {
         if self.config().share_files {
-            offer_list(shared)
+            offer_list(shared, &self.inner.notes.all_mine())
         } else {
             Vec::new()
         }
+    }
+
+    /// Sends the server our current list again (a rating changed).
+    fn offer_shared_now(&self) {
+        let (client_id, _) = self.current_client_id_and_server();
+        let offer = {
+            let st = self.state();
+            self.offer_list(&st.shared)
+        };
+        let _ = self.send_now(ClientToServer::OfferFiles {
+            client_id,
+            port: self.tcp_port(),
+            files: offer,
+        });
     }
 
     pub(crate) fn is_current_connection(&self, generation: u64) -> bool {
@@ -2033,7 +2267,7 @@ fn interface_up(name: &str) -> bool {
     std::fs::read_to_string(base.join("operstate")).map_or(true, |s| s.trim() != "down")
 }
 
-fn offer_list(shared: &[SharedFileInfo]) -> Vec<OfferedFile> {
+fn offer_list(shared: &[SharedFileInfo], notes: &HashMap<FileHash, FileNote>) -> Vec<OfferedFile> {
     shared
         .iter()
         .take(MAX_OFFERED_FILES)
@@ -2041,6 +2275,7 @@ fn offer_list(shared: &[SharedFileInfo]) -> Vec<OfferedFile> {
             hash: f.hash,
             name: f.name.clone(),
             size: f.size,
+            rating: notes.get(&f.hash).map_or(0, |n| n.rating),
         })
         .collect()
 }
@@ -2054,6 +2289,15 @@ fn merge_results(search: &mut SearchInfo, results: Vec<SearchResult>) {
         let sources = r.sources.unwrap_or(0);
         if let Some(existing) = search.results.iter_mut().find(|e| e.hash == r.hash) {
             existing.sources = existing.sources.max(sources);
+            // Keep whatever extra information any of the answers carried.
+            existing.artist = existing.artist.take().or(r.artist);
+            existing.album = existing.album.take().or(r.album);
+            existing.title = existing.title.take().or(r.title);
+            existing.length_secs = existing.length_secs.or(r.length_secs);
+            existing.bitrate = existing.bitrate.or(r.bitrate);
+            existing.codec = existing.codec.take().or(r.codec);
+            existing.rating = existing.rating.or(r.rating);
+            existing.format = existing.format.take().or(r.format);
             continue;
         }
         if search.results.len() >= MAX_SEARCH_RESULTS {
@@ -2076,11 +2320,29 @@ fn merge_results(search: &mut SearchInfo, results: Vec<SearchResult>) {
             length_secs: r.length_secs,
             bitrate: r.bitrate,
             codec: r.codec,
+            album: r.album,
+            title: r.title,
+            rating: r.rating,
+            format: r.format,
+            comments: 0,
             link,
             known: false,
         });
     }
     search.results.sort_by_key(|r| std::cmp::Reverse(r.sources));
+}
+
+fn history_entry(d: &DownloadInfo, completed_at: u64) -> HistoryEntry {
+    HistoryEntry {
+        hash: d.hash,
+        name: d.file_name.clone().unwrap_or_else(|| d.name.clone()),
+        size: d.size,
+        added_at: d.added_at,
+        completed_at,
+        link: d.link.clone(),
+        my_rating: 0,
+        comments: 0,
+    }
 }
 
 fn known_hashes(st: &State) -> HashSet<FileHash> {

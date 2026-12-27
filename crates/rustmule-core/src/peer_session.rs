@@ -142,7 +142,7 @@ struct Session<'a> {
     key: SourceKey,
     id: SessionId,
     ip: Ipv4Addr,
-    _hello: HelloInfo,
+    hello: HelloInfo,
     parts: PeerParts,
     in_flight: Vec<(u64, u64)>,
     asked_upload: bool,
@@ -176,7 +176,7 @@ impl<'a> Session<'a> {
             key,
             id,
             ip,
-            _hello: hello,
+            hello,
             parts,
             in_flight: Vec::new(),
             asked_upload: false,
@@ -305,6 +305,13 @@ impl<'a> Session<'a> {
                 // Uploads go through their own connections (upload.rs); on a
                 // download session we never show our shared files.
                 PeerMessage::AskSharedFiles => Self::send(conn, peer::ask_shared_denied()).await?,
+                PeerMessage::FileDesc { rating, comment } => self.engine.on_peer_note(
+                    self.active.hash,
+                    self.hello.user_hash,
+                    self.hello.nickname.as_deref(),
+                    rating,
+                    comment,
+                ),
                 PeerMessage::FileNameRequest(h)
                 | PeerMessage::SetFileId(h)
                 | PeerMessage::HashSetRequest(h)

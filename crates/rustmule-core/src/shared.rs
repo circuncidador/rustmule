@@ -152,6 +152,8 @@ pub(crate) fn scan_blocking(engine: &Engine) {
                     size: f.size,
                     uploaded: 0,
                     requests: 0,
+                    my_rating: 0,
+                    comments: 0,
                 }
             })
         })

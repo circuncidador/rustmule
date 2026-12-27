@@ -12,6 +12,7 @@ pub(crate) const IDENTITY: &str = "identity.json";
 pub(crate) const SERVERS: &str = "servers.json";
 pub(crate) const DOWNLOADS: &str = "downloads.json";
 pub(crate) const KNOWN_FILES: &str = "known_files.json";
+pub(crate) const HISTORY: &str = "history.json";
 
 /// Reads a JSON file; a missing or corrupt file yields `None` and a warning.
 pub(crate) fn load<T: DeserializeOwned>(dir: &Path, name: &str) -> Option<T> {
