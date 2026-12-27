@@ -67,7 +67,7 @@ services:
       # Configuración page. Any RUSTMULE_* variable set here locks that
       # setting in the UI.
       #
-      # Security policy (see README > Seguridad). Locked on purpose.
+      # Security policy (see docs/AVANZADO.md > Seguridad). Locked on purpose.
       RUSTMULE_OBFUSCATION: required
       RUSTMULE_REQUIRE_INTERFACE: tun0
       RUSTMULE_PORT_FILE: /gluetun-state/forwarded_port
