@@ -83,8 +83,13 @@ de una herramienta así:
   conectado, **globales** en el resto de la lista (por UDP, solo cifradas) y en
   la **red Kad**.
 - **Kad** solo como cliente y solo con nodos que admiten cifrado: busca por
-  palabras y encuentra fuentes para tus descargas sin depender de servidores.
-  Probado contra el Kad de aMule.
+  palabras, encuentra fuentes para tus descargas sin depender de servidores y
+  publica tus compartidos. Probado contra el Kad de aMule.
+- **Subidas**: comparte tus ficheros completos solo con clientes que se
+  conectan cifrados. Cola por orden de llegada, conexiones de subida y límite
+  de velocidad configurables (por defecto 3 y 50 KB/s), y una página
+  **Subidas** con quién se baja qué. Probado contra aMule 2.3.3: descarga
+  completa de rustmule, idéntica byte a byte.
 - Cola de descargas, importación de `server.met`, fuentes conectadas por
   descarga y velocidades totales en la barra de estado.
 - **Descargas** desde otros clientes con conexiones **ofuscadas obligatorias**.
@@ -102,10 +107,9 @@ de una herramienta así:
 
 **Todavía no** (ver [Hoja de ruta](#hoja-de-ruta)):
 
-- Subidas (siguiente entrega). Hasta entonces rustmule no anuncia ni sirve
-  ningún fichero: solo descarga.
-- Publicar en Kad, fuentes Kad que necesitan intermediario (*buddy*),
-  ficheros comprimidos en tránsito, créditos.
+- Compartir descargas a medias (solo se comparten ficheros completos, a
+  propósito), fuentes Kad que necesitan intermediario (*buddy*), ficheros
+  comprimidos en tránsito, créditos con identificación segura.
 - Login en la interfaz web: la web y la API solo escuchan en `127.0.0.1`.
 
 ## Capturas
@@ -138,8 +142,14 @@ Además rustmule reduce lo que se puede saber de ti:
 
 - **User hash nuevo en cada arranque**: nadie puede enlazar tus sesiones aunque
   la IP de la VPN cambie (`RUSTMULE_ROTATE_USERHASH`).
-- **No anuncia ni sirve ficheros** mientras no haya subidas, y nunca sirve
-  descargas a medias. Rechaza las peticiones de ver tu lista de compartidos.
+- **Solo sirve ficheros completos y solo por conexiones cifradas**: un cliente
+  que llega sin cifrar recibe «no tengo ese fichero», sea cual sea la política
+  de ofuscación. Nunca comparte descargas a medias, así que nadie sabe qué
+  estás bajando, y rechaza las peticiones de ver tu lista de compartidos: cada
+  fichero solo se confirma a quien lo pide por su hash.
+- **Subidas acotadas**: un hueco y pocas plazas de cola por IP, cola máxima de
+  500, y los ficheros se abren desde su carpeta compartida sin poder salir de
+  ella; si cambian desde que se calculó su hash, no se sirven.
 - **No revela qué partes tienes**: no usa las peticiones extendidas de eMule.
 
 ### Confinamiento en disco
@@ -426,7 +436,12 @@ Cómo protege tu privacidad:
 
 - **Solo como cliente.** rustmule no se presenta a la red (nunca envía *hello*),
   así que nadie lo añade como nodo, le hace llegar búsquedas ajenas ni guarda
-  nada en él. Solo pregunta.
+  nada en él. Pregunta y, si compartes, publica.
+- **Publica solo si te pueden alcanzar.** Con «Compartir» activado y HighID en
+  el servidor (o un puerto reenviado por la VPN), guarda en los nodos más
+  cercanos que tienes cada fichero completo y bajo qué palabras encontrarlo,
+  como eMule: fuentes cada 5 h y palabras cada 24 h, siempre cifrado y con
+  «cifrado obligatorio» en tus datos de fuente.
 - **Solo cifrado.** Habla únicamente con nodos que admiten el cifrado de Kad
   (versión 6 o superior) y todo lo que envía va cifrado. Lo que llega sin
   cifrar se descarta.
@@ -436,8 +451,29 @@ Cómo protege tu privacidad:
 - **Identidad nueva en cada arranque**, y las fuentes pasan los mismos filtros
   que las de los servidores (cifrado obligatorio, lista de IPs, baneos).
 
-Kad usa el puerto UDP de rustmule (`RUSTMULE_UDP_PORT`). Como solo pregunta,
-funciona aunque ese puerto no esté abierto en el router.
+Kad usa el puerto UDP de rustmule (`RUSTMULE_UDP_PORT`). Como no recibe
+peticiones de otros nodos, funciona aunque ese puerto no esté abierto en el
+router.
+
+### Subidas
+
+Todo lo que hay en `incoming` y en las carpetas compartidas se anuncia al
+servidor y en Kad, y se sirve a quien lo pida por una conexión cifrada. Se
+puede apagar con **Compartir mis archivos** en Configuración.
+
+- **Conexiones de subida** (por defecto 3): cuántos clientes se bajan algo de
+  ti a la vez. Los demás esperan en la cola por orden de llegada; cuando se
+  libera un hueco, rustmule llama al primero (si tiene HighID) o se lo da
+  cuando vuelve a preguntar.
+- **Límite de subida** (por defecto 50 KB/s, 0 = sin límite): para todas las
+  subidas juntas, con un envío constante como el de eMule.
+- Cada cliente sube como mucho una parte (unos 9,5 MB) o media hora seguida si
+  hay alguien esperando; después vuelve a la cola.
+
+La página **Subidas** muestra quién se está bajando qué y la cola. En
+**Compartidos** se ve cuánto se ha subido de cada fichero desde el arranque.
+Para que te puedan llamar y descargar, necesitas HighID: el puerto TCP abierto
+en el router o reenviado por la VPN.
 
 ### Búsqueda global
 
@@ -484,7 +520,9 @@ la API no sirve líneas.
 | `RUSTMULE_REQUIRE_INTERFACE` | — | Interfaz que debe existir para enviar nada (`tun0` con gluetun) |
 | `RUSTMULE_PORT_FILE` | — | Fichero con el puerto que reenvía la VPN; se sigue en caliente |
 | `RUSTMULE_ROTATE_USERHASH` | `true` | User hash nuevo en cada arranque |
-| `RUSTMULE_ANNOUNCE_SHARED` | `false` | Anunciar compartidos al servidor (sin efecto útil hasta tener subidas) |
+| `RUSTMULE_SHARE_FILES` | `true` | Compartir los ficheros completos: anunciarlos (servidor y Kad) y servirlos cifrados. Antes `RUSTMULE_ANNOUNCE_SHARED` |
+| `RUSTMULE_UPLOAD_LIMIT` | `50` | Límite de subida en KB/s para todas las subidas (`0` = sin límite) |
+| `RUSTMULE_UPLOAD_SLOTS` | `3` | Clientes que pueden bajarse algo de ti a la vez |
 | `RUSTMULE_ALLOW_PRIVATE_PEERS` | `false` | Permitir pares en LAN/loopback (solo para pruebas) |
 | `RUSTMULE_MAX_CONNECTIONS` | `40` | Conexiones salientes simultáneas |
 | `RUSTMULE_MAX_SESSIONS_PER_FILE` | `6` | Fuentes simultáneas por descarga |
@@ -516,7 +554,8 @@ de una red privada o de Tailscale.
 | GET · POST | `/downloads` | Listar · añadir `{link}` o `{hash, name, size}` |
 | DELETE | `/downloads/{hash}` | Cancelar |
 | POST | `/downloads/{hash}/pause` · `/resume` | Pausar · reanudar |
-| GET | `/shared` · POST `/shared/rescan` | Compartidos |
+| GET | `/shared` · POST `/shared/rescan` | Compartidos, con lo subido de cada uno |
+| GET | `/uploads` | Subidas en curso y cola de espera |
 | GET · PUT | `/settings` | Ajustes editables, con bloqueos y límites · cambiar (solo los campos enviados) |
 | GET | `/security` | Estado de seguridad: túnel, puerto, contadores, baneos |
 | DELETE | `/security/bans/{ip}` | Retirar un baneo |
@@ -553,10 +592,8 @@ new-york). `components.json` está configurado, así que puedes añadir más con
 
 ## Hoja de ruta
 
-1. **Subidas** con la misma política: solo ficheros completos, ofuscadas, cola
-   con límites, y créditos con identificación segura.
-2. **Red:** publicar en Kad cuando haya subidas, y fuentes Kad detrás de
-   cortafuegos mediante intermediario.
+1. **Créditos** con identificación segura, para premiar a quien te sube.
+2. **Red:** fuentes Kad detrás de cortafuegos mediante intermediario.
 3. **Interfaz:** login, estadísticas y gráficas de velocidad, categorías.
 
 ## Contribuir
