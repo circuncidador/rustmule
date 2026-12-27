@@ -1,8 +1,9 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, Check, Copy, Download, Loader2, Search, X } from 'lucide-react'
+import { ArrowDown, Check, Copy, Download, FileText, Loader2, MessageSquare, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { CommentsDialog, RatingBadge } from '@/components/comments'
 import { EmptyState, PageHeader, SourcesBar } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -279,6 +280,7 @@ function SearchResults({ id }: { id: number }) {
   const search = useQuery({ queryKey: ['search', id], queryFn: () => api.getSearch(id), retry: false })
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'sources', desc: true })
   const [filter, setFilter] = useState('')
+  const [infoFor, setInfoFor] = useState<SearchEntry | null>(null)
 
   const download = useMutation({
     mutationFn: (e: SearchEntry) => api.addDownload(e),
@@ -405,8 +407,11 @@ function SearchResults({ id }: { id: number }) {
             {rows.map((r) => (
               <TableRow key={r.hash}>
                 <TableCell className="max-w-[28rem] pl-4">
-                  <div className="truncate font-medium" title={r.name}>
-                    {r.name}
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium" title={r.name}>
+                      {r.name}
+                    </span>
+                    {r.rating ? <RatingBadge rating={r.rating} className="shrink-0" /> : null}
                   </div>
                   <MediaInfo entry={r} />
                 </TableCell>
@@ -419,6 +424,34 @@ function SearchResults({ id }: { id: number }) {
                 </TableCell>
                 <TableCell className="pr-4">
                   <div className="flex justify-end gap-1">
+                    {hasInfo(r) ? (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="text-primary relative"
+                        onClick={() => setInfoFor(r)}
+                        aria-label="Ver información adicional"
+                        title={r.comments > 0 ? `Información adicional y ${r.comments} comentarios` : 'Información adicional'}
+                      >
+                        <FileText />
+                        {r.comments > 0 ? (
+                          <span className="bg-primary text-primary-foreground absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full px-0.5 text-[9px] leading-3.5">
+                            {r.comments > 9 ? '9+' : r.comments}
+                          </span>
+                        ) : null}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="text-muted-foreground"
+                        onClick={() => setInfoFor(r)}
+                        aria-label="Comentarios"
+                        title="Buscar comentarios en Kad"
+                      >
+                        <MessageSquare />
+                      </Button>
+                    )}
                     <Button
                       size="icon-sm"
                       variant="ghost"
@@ -443,7 +476,48 @@ function SearchResults({ id }: { id: number }) {
           </TableBody>
         </Table>
       )}
+      <CommentsDialog
+        file={infoFor}
+        editable={!!infoFor?.known}
+        extra={infoFor ? <ExtraInfo entry={infoFor} /> : null}
+        onClose={() => setInfoFor(null)}
+      />
     </Card>
+  )
+}
+
+/** True when the result carries anything beyond name, size and sources. */
+function hasInfo(r: SearchEntry): boolean {
+  return Boolean(
+    r.artist || r.album || r.title || r.lengthSecs || r.bitrate || r.codec || r.rating || r.format || r.comments > 0,
+  )
+}
+
+/** The extra information a result carried, as a list. */
+function ExtraInfo({ entry: r }: { entry: SearchEntry }) {
+  const rows: [string, React.ReactNode][] = [
+    ['Título', r.title],
+    ['Artista', r.artist],
+    ['Álbum', r.album],
+    ['Duración', r.lengthSecs ? formatDuration(r.lengthSecs) : null],
+    ['Bitrate', r.bitrate ? `${r.bitrate} kbps` : null],
+    ['Códec', r.codec],
+    ['Formato', r.format],
+    ['Tipo', r.fileType ? fileTypeLabel(r.fileType) : null],
+    ['Tamaño', formatBytes(r.size)],
+    ['Fuentes', `${r.sources} (${r.completeSources} completas)`],
+    ['Valoración del servidor', r.rating ? <RatingBadge rating={r.rating} /> : null],
+  ]
+  const shown = rows.filter(([, v]) => v !== null && v !== undefined && v !== '')
+  return (
+    <dl className="bg-muted/40 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md border p-3 text-sm">
+      {shown.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt className="text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 break-words">{v}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
