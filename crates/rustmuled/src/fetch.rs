@@ -61,6 +61,19 @@ fn check_url(url: &Url) -> Result<(), String> {
     }
 }
 
+/// An error and its causes, so the user sees why it failed and not just
+/// reqwest's generic "builder error" or "error sending request".
+fn chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 /// Downloads a `nodes.dat`.
 pub(crate) async fn nodes_dat(raw: &str) -> Result<Vec<u8>, String> {
     let url = Url::parse(raw.trim()).map_err(|e| format!("URL no válida: {e}"))?;
@@ -80,12 +93,17 @@ pub(crate) async fn nodes_dat(raw: &str) -> Result<Vec<u8>, String> {
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("rustmule/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| format!("no se pudo iniciar la descarga: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "no se pudo iniciar la descarga ({}); en Docker, la imagen necesita el paquete ca-certificates",
+                chain(&e)
+            )
+        })?;
     let mut response = client
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("falló la descarga: {e}"))?;
+        .map_err(|e| format!("falló la descarga: {}", chain(&e)))?;
     if !response.status().is_success() {
         return Err(format!("falló la descarga: HTTP {}", response.status()));
     }
@@ -99,7 +117,7 @@ pub(crate) async fn nodes_dat(raw: &str) -> Result<Vec<u8>, String> {
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| format!("falló la descarga: {e}"))?
+        .map_err(|e| format!("falló la descarga: {}", chain(&e)))?
     {
         if body.len() + chunk.len() > MAX_NODES_DAT {
             return Err("el archivo es demasiado grande para ser un nodes.dat".into());

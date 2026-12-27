@@ -11,6 +11,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/rustmuled /usr/local/bin/rustmuled
 
 FROM debian:bookworm-slim
+# ca-certificates: root certificates for HTTPS (importing nodes.dat by URL).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 1000 --create-home mule \
  && mkdir -p /data/config /data/downloads/incoming /data/downloads/temp \
  && chown -R mule:mule /data
