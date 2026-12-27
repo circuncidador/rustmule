@@ -47,7 +47,7 @@ if [ "$NOVPN" = 1 ]; then
   if docker info --format '{{.OperatingSystem}}' 2>/dev/null | grep -qi "docker desktop"; then
     ok "Docker Desktop: publica el 34423 directamente en Windows; con la redirección del router basta"
   else
-    warn "Docker Engine dentro de WSL: el 34423 no llega desde el router hasta WSL por sí solo. Mira README > «Sin VPN en WSL2»"
+    warn "Docker Engine dentro de WSL: el 34423 no llega desde el router hasta WSL por sí solo. Mira docs/AVANZADO.md > «Sin VPN en WSL2»"
   fi
 elif grep -Eq '^PROTONVPN_WIREGUARD_PRIVATE_KEY=.+' .env; then
   ok "Clave WireGuard de ProtonVPN presente en .env"
