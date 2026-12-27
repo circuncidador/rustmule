@@ -66,6 +66,10 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         case 'kadChanged':
           void queryClient.invalidateQueries({ queryKey: ['kad'] })
           break
+        case 'uploadsChanged':
+          void queryClient.invalidateQueries({ queryKey: ['uploads'] })
+          void queryClient.invalidateQueries({ queryKey: ['shared'] })
+          break
         case 'log':
           if (event.level === 'error') toast.error(event.message)
           else if (event.level === 'warn') toast.warning(event.message)

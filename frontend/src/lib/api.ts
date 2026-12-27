@@ -137,7 +137,7 @@ export interface SecurityStatus {
   tcpPort: number
   forwardedPort: number | null
   rotateUserHash: boolean
-  announceShared: boolean
+  shareFiles: boolean
   ipfilterRanges: number
   bans: BanInfo[]
   counters: {
@@ -160,6 +160,41 @@ export interface SharedFileInfo {
   path: string
   size: number
   link: string
+  /** Bytes uploaded from this file since rustmule started. */
+  uploaded: number
+  /** Upload requests for this file since rustmule started. */
+  requests: number
+}
+
+export type UploadState = 'connecting' | 'uploading'
+
+export interface UploadInfo {
+  id: number
+  peer: string
+  fileName: string
+  fileHash: string
+  state: UploadState
+  sent: number
+  speed: number
+  seconds: number
+}
+
+export interface QueuedUpload {
+  rank: number
+  peer: string
+  fileName: string
+  fileHash: string
+  waiting: number
+  reachable: boolean
+}
+
+export interface UploadsView {
+  sharing: boolean
+  slots: number
+  limitKbps: number
+  totalUploaded: number
+  active: UploadInfo[]
+  queue: QueuedUpload[]
 }
 
 export type ObfuscationMode = 'required' | 'preferred'
@@ -170,7 +205,9 @@ export interface Settings {
   tcpPort: number
   obfuscation: ObfuscationMode
   rotateUserHash: boolean
-  announceShared: boolean
+  shareFiles: boolean
+  uploadLimitKbps: number
+  uploadSlots: number
   sharedDirs: string[]
   maxPeerConnections: number
   maxSessionsPerFile: number
@@ -215,6 +252,8 @@ export interface SettingsView {
     maxConnections: [number, number]
     sessionsPerFile: [number, number]
     maxSharedDirs: number
+    uploadLimit: [number, number]
+    uploadSlots: [number, number]
   }
 }
 
@@ -228,6 +267,7 @@ export type EngineEvent =
   | { type: 'securityChanged' }
   | { type: 'settingsChanged' }
   | { type: 'kadChanged' }
+  | { type: 'uploadsChanged' }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'resync' }
   | { type: 'logLine'; data: LogEntry }
@@ -301,6 +341,7 @@ export const api = {
   shared: () => request<SharedFileInfo[]>('GET', '/shared'),
   rescanShared: () => request<void>('POST', '/shared/rescan'),
   deleteShared: (hash: string) => request<void>('DELETE', `/shared/${enc(hash)}`),
+  uploads: () => request<UploadsView>('GET', '/uploads'),
 
   security: () => request<SecurityStatus>('GET', '/security'),
   settings: () => request<SettingsView>('GET', '/settings'),

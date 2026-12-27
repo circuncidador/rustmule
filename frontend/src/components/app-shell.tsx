@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   ShieldQuestion,
   Sun,
+  Upload,
   Wifi,
   WifiOff,
 } from 'lucide-react'
@@ -36,6 +37,7 @@ const NAV: { page: Page; label: string; icon: typeof Server }[] = [
   { page: 'kad', label: 'Kad', icon: Network },
   { page: 'buscar', label: 'Buscar', icon: Search },
   { page: 'transferencias', label: 'Transferencias', icon: ArrowDownUp },
+  { page: 'subidas', label: 'Subidas', icon: Upload },
   { page: 'compartidos', label: 'Compartidos', icon: FolderOpen },
   { page: 'seguridad', label: 'Seguridad', icon: ShieldCheck },
   { page: 'registro', label: 'Registro', icon: ScrollText },

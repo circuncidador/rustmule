@@ -64,7 +64,10 @@ function SettingsForm({ view }: { view: SettingsView }) {
 
   const locked = (k: SettingKey) => view.locked.includes(k)
   const set = <K extends SettingKey>(k: K, v: Settings[K]) => setDraft((d) => ({ ...d, [k]: v }))
-  const num = (k: 'tcpPort' | 'maxPeerConnections' | 'maxSessionsPerFile', raw: string) => {
+  const num = (
+    k: 'tcpPort' | 'maxPeerConnections' | 'maxSessionsPerFile' | 'uploadLimitKbps' | 'uploadSlots',
+    raw: string,
+  ) => {
     const v = Number(raw.replace(/\D/g, ''))
     if (Number.isFinite(v)) set(k, v)
   }
@@ -75,7 +78,9 @@ function SettingsForm({ view }: { view: SettingsView }) {
   const sessOk =
     draft.maxSessionsPerFile >= limits.sessionsPerFile[0] && draft.maxSessionsPerFile <= limits.sessionsPerFile[1]
   const nickOk = draft.nickname.trim().length > 0 && draft.nickname.trim().length <= limits.nickMaxChars
-  const valid = portOk && connOk && sessOk && nickOk
+  const upLimitOk = draft.uploadLimitKbps >= limits.uploadLimit[0] && draft.uploadLimitKbps <= limits.uploadLimit[1]
+  const upSlotsOk = draft.uploadSlots >= limits.uploadSlots[0] && draft.uploadSlots <= limits.uploadSlots[1]
+  const valid = portOk && connOk && sessOk && nickOk && upLimitOk && upSlotsOk
 
   const addDir = () => {
     const d = newDir.trim()
@@ -222,14 +227,54 @@ function SettingsForm({ view }: { view: SettingsView }) {
             locked={locked('rotateUserHash')}
             restart={view.restartRequired.includes('rotateUserHash')}
           />
-          <Separator />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Subidas</CardTitle>
+          <CardDescription>
+            Lo que otros pueden bajarse de ti: los archivos completos de incoming y de las carpetas compartidas. Lo
+            que estás descargando no se comparte.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
           <ToggleField
-            label="Anunciar compartidos al servidor"
-            hint="Todavía no hay subidas: anunciarlos solo revelaría lo que tienes sin servirlo. Déjalo apagado de momento."
-            checked={draft.announceShared}
-            onChange={(v) => set('announceShared', v)}
-            locked={locked('announceShared')}
+            label="Compartir mis archivos"
+            hint="Los anuncia al servidor y en Kad, y los sirve solo a clientes con conexión cifrada. Nadie puede ver la lista completa."
+            checked={draft.shareFiles}
+            onChange={(v) => set('shareFiles', v)}
+            locked={locked('shareFiles')}
           />
+          <Separator />
+          <Field
+            label="Límite de subida (KB/s)"
+            hint="Velocidad máxima para todas las subidas juntas. 0 quita el límite. Se aplica al momento."
+            locked={locked('uploadLimitKbps')}
+            error={!upLimitOk ? `Entre ${limits.uploadLimit[0]} y ${limits.uploadLimit[1]}` : undefined}
+          >
+            <Input
+              inputMode="numeric"
+              value={String(draft.uploadLimitKbps)}
+              onChange={(e) => num('uploadLimitKbps', e.target.value)}
+              disabled={locked('uploadLimitKbps') || !draft.shareFiles}
+              className="w-32"
+            />
+          </Field>
+          <Field
+            label="Conexiones de subida"
+            hint="Cuántos clientes pueden bajarse algo de ti a la vez. El resto espera en la cola."
+            locked={locked('uploadSlots')}
+            error={!upSlotsOk ? `Entre ${limits.uploadSlots[0]} y ${limits.uploadSlots[1]}` : undefined}
+          >
+            <Input
+              inputMode="numeric"
+              value={String(draft.uploadSlots)}
+              onChange={(e) => num('uploadSlots', e.target.value)}
+              disabled={locked('uploadSlots') || !draft.shareFiles}
+              className="w-32"
+            />
+          </Field>
         </CardContent>
       </Card>
 

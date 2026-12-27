@@ -8,6 +8,7 @@ import { SettingsPage } from '@/pages/settings'
 import { ServersPage } from '@/pages/servers'
 import { SharedPage } from '@/pages/shared'
 import { TransfersPage } from '@/pages/transfers'
+import { UploadsPage } from '@/pages/uploads'
 
 export default function App() {
   const [page, navigate] = usePage()
@@ -17,6 +18,7 @@ export default function App() {
       {page === 'servidores' && <ServersPage />}
       {page === 'buscar' && <SearchPage />}
       {page === 'transferencias' && <TransfersPage />}
+      {page === 'subidas' && <UploadsPage />}
       {page === 'compartidos' && <SharedPage />}
       {page === 'seguridad' && <SecurityPage />}
       {page === 'kad' && <KadPage />}
