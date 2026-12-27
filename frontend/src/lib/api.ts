@@ -319,7 +319,22 @@ export type EngineEvent =
   | { type: 'logLine'; data: LogEntry }
   | { type: 'logResync' }
 
-const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? ''
+/** Bridge the Android app exposes to its WebView (absent in a browser). */
+interface AndroidBridge {
+  apiUrl(): string
+  token(): string
+}
+declare global {
+  interface Window {
+    rustmuleAndroid?: AndroidBridge
+  }
+}
+const android = typeof window !== 'undefined' ? window.rustmuleAndroid : undefined
+
+const BASE = (android?.apiUrl() ?? (import.meta.env.VITE_API_URL as string | undefined))?.replace(/\/$/, '') ?? ''
+/** Per-start secret of the Android app; empty in Docker. */
+const TOKEN = android?.token() ?? ''
+const withToken = (url: string) => (TOKEN ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(TOKEN)}` : url)
 
 export class ApiError extends Error {
   readonly status: number
@@ -330,7 +345,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: {} }
+  const init: RequestInit = { method, headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {} }
   if (body instanceof Blob || body instanceof ArrayBuffer) {
     init.body = body
     ;(init.headers as Record<string, string>)['Content-Type'] = 'application/octet-stream'
@@ -405,11 +420,11 @@ export const api = {
   unban: (ip: string) => request<void>('DELETE', `/security/bans/${enc(ip)}`),
 
   logs: (after = 0) => request<LogPage>('GET', `/logs?after=${after}`),
-  logsDownloadUrl: () => `${BASE}/api/logs/download`,
+  logsDownloadUrl: () => withToken(`${BASE}/api/logs/download`),
 }
 
 export function wsUrl(): string {
-  if (BASE) return `${BASE.replace(/^http/, 'ws')}/api/ws`
+  if (BASE) return withToken(`${BASE.replace(/^http/, 'ws')}/api/ws`)
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}/api/ws`
+  return withToken(`${proto}//${window.location.host}/api/ws`)
 }
