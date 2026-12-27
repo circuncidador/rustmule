@@ -51,7 +51,7 @@ public class SetupActivity extends Activity {
 
         col.addView(text("En mi ordenador", 18));
         col.addView(text("El móvil solo sirve de mando: las descargas se hacen en el ordenador. "
-                + "Abre en el ordenador «rustmule para el móvil» y escribe aquí la dirección que te muestra.", 14));
+                + "Abre en el ordenador «rustmule para el movil» y escribe aquí la dirección que te muestra.", 14));
         url = new EditText(this);
         url.setHint("http://192.168.1.20:18080");
         url.setSingleLine(true);

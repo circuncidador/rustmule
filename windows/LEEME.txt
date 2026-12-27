@@ -1,0 +1,22 @@
+﻿rustmule para Windows
+=====================
+
+Para usarlo:
+
+  1. Haz doble clic en rustmule.exe.
+     Si Windows dice "Windows protegió su PC", pulsa "Más información"
+     y luego "Ejecutar de todas formas".
+     Si el Firewall pregunta, marca "Redes privadas" y pulsa "Permitir".
+
+  2. Se abre el navegador con rustmule. Si no se abre, escribe en el
+     navegador:  http://127.0.0.1:18080
+
+  3. Deja abierta la ventana negra mientras lo uses. Al cerrarla, se para.
+
+Lo que descargues aparece en la carpeta "Descargas", aquí al lado.
+
+Para manejarlo desde el móvil, abre "rustmule para el movil" en vez de
+rustmule.exe, elige una contraseña y escribe en la app del móvil la
+dirección que te muestra.
+
+Más ayuda: https://github.com/circuncidador/rustmule

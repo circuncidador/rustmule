@@ -4,3 +4,5 @@
 *.ico binary
 *.jpg binary
 *.webp binary
+# Windows files keep their CRLF line ends (cmd needs them in .bat).
+windows/** -text

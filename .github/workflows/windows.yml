@@ -1,0 +1,102 @@
+name: Windows
+
+# Builds rustmule-windows.zip: rustmuled.exe (as rustmule.exe), the web UI it
+# serves itself, and the "for the phone" launcher. Unzip and double-click; no
+# Docker, no WSL. On pull requests that touch it, and by hand; the release
+# workflow calls it to attach the zip to each release.
+on:
+  pull_request:
+    paths:
+      - crates/**
+      - frontend/**
+      - windows/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/windows.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release to attach the zip to (empty = none)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  zip:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      # aws-lc (TLS for importing nodes.dat by URL) needs NASM on x86_64 Windows.
+      - uses: ilammy/setup-nasm@v1
+      - name: Build rustmuled
+        run: cargo build --release --locked -p rustmuled
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the web UI
+        working-directory: frontend
+        run: |
+          npm ci
+          npx vite build --outDir dist
+
+      - name: Package
+        id: zip
+        shell: pwsh
+        run: |
+          $version = (Get-Content version.txt -Raw).Trim()
+          $dir = "rustmule"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item target/release/rustmuled.exe "$dir/rustmule.exe"
+          Copy-Item -Recurse frontend/dist "$dir/web"
+          Copy-Item windows/* $dir
+          # Quick check that the program starts and serves the page.
+          $env:RUSTMULE_NO_BROWSER = "1"
+          $p = Start-Process -FilePath "$dir/rustmule.exe" -PassThru -WindowStyle Hidden
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $page = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18080/
+                $api = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18080/api/health
+                $ok = $page.StatusCode -eq 200 -and $api.Content -eq "ok"
+              } catch {}
+            }
+            if (-not $ok) { throw "rustmule.exe did not serve the web UI" }
+          } finally {
+            Stop-Process -Id $p.Id -Force
+          }
+          Start-Sleep -Seconds 1
+          # Only what the user needs: not the data folders the check created.
+          Remove-Item -Recurse -Force "$dir/datos", "$dir/Descargas" -ErrorAction SilentlyContinue
+          $out = "rustmule-$version-windows.zip"
+          Compress-Archive -Path $dir -DestinationPath $out
+          "file=$out" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rustmule-windows
+          path: ${{ steps.zip.outputs.file }}
+          if-no-files-found: error
+      - name: Attach to the release
+        if: inputs.tag
+        shell: bash
+        run: gh release upload "$TAG" "$FILE" --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          FILE: ${{ steps.zip.outputs.file }}

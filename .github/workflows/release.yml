@@ -195,3 +195,13 @@ jobs:
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
     secrets: inherit
+
+  # The Windows zip (double-click, no Docker), attached to the release.
+  windows:
+    needs: [release-please, test]
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/windows.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
