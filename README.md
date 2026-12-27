@@ -50,6 +50,7 @@ de una herramienta así:
 - [Requisitos](#requisitos)
 - [Arranque rápido con Docker (con VPN)](#arranque-rápido-con-docker-con-vpn)
 - [Imágenes precompiladas](#imágenes-precompiladas)
+- [App para Android](#app-para-android)
 - [Actualizar, parar y desinstalar](#actualizar-parar-y-desinstalar)
 - [Desarrollo](#desarrollo)
 - [Configuración](#configuración)
@@ -355,6 +356,50 @@ docker compose -f docker-compose.novpn.yml -f docker-compose.images.yml up -d
 Para fijar una versión, pon `RUSTMULE_VERSION=0.2.0` en `.env`. Para
 actualizar, repite el mismo comando: descarga la imagen nueva si la hay.
 
+## App para Android
+
+Cada versión publica también una APK (`rustmule-X.Y.Z-arm64.apk`) en la página
+de la release. Es **rustmule entero en el móvil**: el mismo `rustmuled` que la
+imagen de Docker, compilado para Android, y la misma web dentro de la app. No
+necesita el Docker ni otro ordenador.
+
+- Para móviles ARM de 64 bits (arm64-v8a), Android 8 o superior: casi todos
+  los de los últimos años.
+- Instálala desde el navegador del móvil: Android pedirá permitir apps de
+  origen desconocido para ese navegador.
+- **Sin VPN**: en el móvil no hay gluetun ni *kill switch*. La ofuscación sigue
+  siendo obligatoria, pero tu IP real es la que ven servidores y clientes.
+  Normalmente tendrás **LowID**: descargas de quien tiene HighID y por Kad, y
+  subes menos.
+- Sigue funcionando con la pantalla apagada mientras haya una notificación
+  fija; **Salir** en esa notificación lo para. Gasta batería y datos: mejor con
+  wifi y cargador.
+- Las descargas quedan en `Android/data/io.github.circuncidador.rustmule/files/incoming`
+  (accesible por USB o con un gestor de archivos). La configuración, en el
+  almacenamiento privado de la app.
+- La API solo escucha en el propio móvil y pide un token nuevo en cada
+  arranque, para que ninguna otra app instalada pueda manejar rustmule.
+
+También se compila en cada PR que toca el código (artefacto `rustmule-apk` en
+la pestaña Actions) y a mano desde *Actions → Android → Run workflow*.
+
+**Firma.** Sin secretos, la APK se firma con una clave de depuración distinta
+en cada compilación, y Android no deja instalarla encima de la anterior: hay
+que desinstalar primero. Para que las actualizaciones se instalen sin perder
+datos, crea una vez tu clave en tu ordenador:
+
+```bash
+keytool -genkeypair -v -keystore rustmule.jks -alias rustmule \
+  -keyalg RSA -keysize 4096 -validity 10000
+base64 -w0 rustmule.jks > rustmule.jks.b64
+```
+
+y añade en *Settings → Secrets and variables → Actions* los secretos
+`ANDROID_KEYSTORE_BASE64` (el contenido de `rustmule.jks.b64`),
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`rustmule`) y
+`ANDROID_KEY_PASSWORD`. Guarda `rustmule.jks` en un sitio seguro y no lo subas
+al repositorio.
+
 ## Actualizar, parar y desinstalar
 
 ```bash
@@ -536,6 +581,7 @@ la API no sirve líneas.
 | `RUSTMULE_UDP_PORT` | `4672` | Reservado para Kad |
 | `RUSTMULE_API_ADDR` | `0.0.0.0:8080` | Dónde escucha la API |
 | `RUSTMULE_CORS_ORIGIN` | — | Origen permitido si sirves el frontal en otro dominio (`*` para cualquiera) |
+| `RUSTMULE_API_TOKEN` | — | Si se define, toda petición a la API debe llevarlo (`Authorization: Bearer …` o `?token=`). Lo usa la app de Android |
 | `RUSTMULE_DATA_DIR` | `/data/config` | Estado persistente |
 | `RUSTMULE_INCOMING_DIR` | `/data/downloads/incoming` | Descargas completas |
 | `RUSTMULE_TEMP_DIR` | `/data/downloads/temp` | Descargas en curso |
