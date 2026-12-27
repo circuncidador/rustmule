@@ -1,5 +1,5 @@
-//! Client ⇄ client messages: handshake and the download side of the
-//! transfer protocol.
+//! Client ⇄ client messages: handshake and both sides of the transfer
+//! protocol (asking for files and serving them).
 //!
 //! Privacy choices baked into what we announce in our `Hello`:
 //! - no extended file requests, so we never tell a peer which parts of a file
@@ -17,12 +17,14 @@ use crate::hash::PART_SIZE;
 use crate::opcodes::{EDONKEY_VERSION, EMULE_VERSION, Protocol, ct};
 use crate::tag::{self, Tag, TagValue};
 use crate::types::{ClientId, FileHash, UserHash};
-use crate::wire::ReadExt;
+use crate::wire::{ReadExt, WriteExt};
 
 /// Size of one request block (eMule's `EMBLOCKSIZE`).
 pub const BLOCK_SIZE: u64 = 184_320;
 /// Blocks per `REQUESTPARTS` packet.
 pub const BLOCKS_PER_REQUEST: usize = 3;
+/// Data bytes per `SENDINGPART` packet when we upload (eMule's 10 KiB).
+pub const UPLOAD_CHUNK: usize = 10_240;
 
 /// Peer opcodes.
 pub mod op {
@@ -327,6 +329,99 @@ pub fn request_parts(hash: &FileHash, ranges: &[(u64, u64)]) -> RawPacket {
 }
 
 // ---------------------------------------------------------------------------
+// Answers we send when serving a file
+// ---------------------------------------------------------------------------
+
+/// `REQFILENAMEANSWER`: the name we share the file under.
+#[must_use]
+pub fn filename_answer(hash: &FileHash, name: &str) -> RawPacket {
+    let mut b = BytesMut::with_capacity(18 + name.len());
+    b.put_slice(&hash.0);
+    b.put_str16(name);
+    RawPacket::edonkey(op::REQ_FILENAME_ANSWER, b.freeze())
+}
+
+/// `FILESTATUS` for a complete file (part count 0 means "all of it").
+#[must_use]
+pub fn file_status_complete(hash: &FileHash) -> RawPacket {
+    let mut b = BytesMut::with_capacity(18);
+    b.put_slice(&hash.0);
+    b.put_u16_le(0);
+    RawPacket::edonkey(op::FILE_STATUS, b.freeze())
+}
+
+/// `HASHSETANSWER`: the part hashes (empty for single-part files).
+#[must_use]
+pub fn hashset_answer(hash: &FileHash, parts: &[FileHash]) -> RawPacket {
+    let count = u16::try_from(parts.len()).unwrap_or(0);
+    let mut b = BytesMut::with_capacity(18 + 16 * usize::from(count));
+    b.put_slice(&hash.0);
+    b.put_u16_le(count);
+    for p in parts.iter().take(usize::from(count)) {
+        b.put_slice(&p.0);
+    }
+    RawPacket::edonkey(op::HASHSET_ANSWER, b.freeze())
+}
+
+/// `ACCEPTUPLOADREQ`: the peer has an upload slot.
+#[must_use]
+pub fn accept_upload() -> RawPacket {
+    RawPacket::edonkey(op::ACCEPT_UPLOAD_REQ, Bytes::new())
+}
+
+/// `QUEUERANKING` (eMule): the peer's position in our queue, 1-based.
+#[must_use]
+pub fn queue_ranking(rank: u16) -> RawPacket {
+    let mut b = BytesMut::with_capacity(12);
+    b.put_u16_le(rank);
+    b.put_slice(&[0; 10]);
+    RawPacket {
+        protocol: Protocol::Emule,
+        opcode: op::QUEUE_RANKING,
+        payload: b.freeze(),
+    }
+}
+
+/// `OUTOFPARTREQS`: the slot is over; the peer goes back to the queue.
+#[must_use]
+pub fn out_of_part_reqs() -> RawPacket {
+    RawPacket::edonkey(op::OUT_OF_PART_REQS, Bytes::new())
+}
+
+/// `SENDINGPART` with the bytes at `start`; the 64-bit form when the end
+/// does not fit in 32 bits.
+#[must_use]
+pub fn sending_part(hash: &FileHash, start: u64, data: &[u8]) -> RawPacket {
+    let end = start + data.len() as u64;
+    let large = end > u64::from(u32::MAX);
+    let mut b = BytesMut::with_capacity(16 + 16 + data.len());
+    b.put_slice(&hash.0);
+    if large {
+        b.put_u64_le(start);
+        b.put_u64_le(end);
+    } else {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "checked: the end fits in u32"
+        )]
+        {
+            b.put_u32_le(start as u32);
+            b.put_u32_le(end as u32);
+        }
+    }
+    b.put_slice(data);
+    if large {
+        RawPacket {
+            protocol: Protocol::Emule,
+            opcode: op::SENDING_PART_I64,
+            payload: b.freeze(),
+        }
+    } else {
+        RawPacket::edonkey(op::SENDING_PART, b.freeze())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Messages we receive
 // ---------------------------------------------------------------------------
 
@@ -386,12 +481,23 @@ pub enum PeerMessage {
     Cancel,
     /// Peer wants our shared file list.
     AskSharedFiles,
-    /// Peer asks for a file from us.
-    FileRequest(FileHash),
-    /// Peer asks for an upload slot.
+    /// Peer asks for the name of a file (`REQUESTFILENAME`).
+    FileNameRequest(FileHash),
+    /// Peer selects a file and asks which parts we have (`SETREQFILEID`).
+    SetFileId(FileHash),
+    /// Peer asks for a file's part hashes.
+    HashSetRequest(FileHash),
+    /// Peer asks for an upload slot (hash all zeros when not given).
     UploadRequest(FileHash),
-    /// Peer asks for data.
-    PartsRequest(FileHash),
+    /// Peer asks for data: up to three `[start, end)` ranges.
+    PartsRequest {
+        /// File hash.
+        hash: FileHash,
+        /// Non-empty ranges, as sent.
+        ranges: Vec<(u64, u64)>,
+    },
+    /// Peer is done downloading a file from us.
+    EndOfDownload,
     /// Anything else.
     Other {
         /// Protocol byte.
@@ -474,9 +580,17 @@ impl PeerMessage {
             (Protocol::Edonkey, op::OUT_OF_PART_REQS) => Self::OutOfParts,
             (Protocol::Edonkey, op::CANCEL_TRANSFER) => Self::Cancel,
             (Protocol::Edonkey, op::ASK_SHARED_FILES) => Self::AskSharedFiles,
-            (Protocol::Edonkey, op::REQUEST_FILENAME | op::SET_REQ_FILE_ID) => {
-                Self::FileRequest(FileHash(p.read_array16("file hash")?))
+            (Protocol::Edonkey, op::REQUEST_FILENAME) => {
+                // Extended requests may append part status; we ignore it.
+                Self::FileNameRequest(FileHash(p.read_array16("file hash")?))
             }
+            (Protocol::Edonkey, op::SET_REQ_FILE_ID) => {
+                Self::SetFileId(FileHash(p.read_array16("file hash")?))
+            }
+            (Protocol::Edonkey, op::HASHSET_REQUEST) => {
+                Self::HashSetRequest(FileHash(p.read_array16("file hash")?))
+            }
+            (Protocol::Edonkey, op::END_OF_DOWNLOAD) => Self::EndOfDownload,
             (Protocol::Edonkey, op::START_UPLOAD_REQ) => {
                 // Hash is optional in old clients.
                 let hash = p
@@ -485,13 +599,36 @@ impl PeerMessage {
                     .unwrap_or_default();
                 Self::UploadRequest(hash)
             }
-            (Protocol::Edonkey, op::REQUEST_PARTS) | (Protocol::Emule, op::REQUEST_PARTS_I64) => {
-                Self::PartsRequest(FileHash(p.read_array16("file hash")?))
-            }
+            (Protocol::Edonkey, op::REQUEST_PARTS) => decode_parts_request(p, false)?,
+            (Protocol::Emule, op::REQUEST_PARTS_I64) => decode_parts_request(p, true)?,
             (protocol, opcode) => Self::Other { protocol, opcode },
         };
         Ok(msg)
     }
+}
+
+fn decode_parts_request(mut p: &[u8], large: bool) -> Result<PeerMessage> {
+    let hash = FileHash(p.read_array16("file hash")?);
+    let mut offsets = [0u64; 2 * BLOCKS_PER_REQUEST];
+    for o in &mut offsets {
+        *o = if large {
+            p.read_u64("part offset")?
+        } else {
+            u64::from(p.read_u32("part offset")?)
+        };
+    }
+    let (starts, ends) = offsets.split_at(BLOCKS_PER_REQUEST);
+    let mut ranges = Vec::with_capacity(BLOCKS_PER_REQUEST);
+    for (&s, &e) in starts.iter().zip(ends) {
+        match e.cmp(&s) {
+            std::cmp::Ordering::Greater => ranges.push((s, e)),
+            std::cmp::Ordering::Equal => {}
+            std::cmp::Ordering::Less => {
+                return Err(Error::invalid("part request", "end before start"));
+            }
+        }
+    }
+    Ok(PeerMessage::PartsRequest { hash, ranges })
 }
 
 fn decode_block(payload: &Bytes, large: bool) -> Result<DataBlock> {
@@ -614,6 +751,82 @@ mod tests {
                 true, false, true, false, false, false, false, false, false, true
             ]
         );
+    }
+
+    #[test]
+    fn parts_request_round_trip() {
+        let h = FileHash([4; 16]);
+        let pkt = request_parts(&h, &[(0, 100), (200, 300)]);
+        assert_eq!(
+            PeerMessage::from_packet(&pkt).unwrap(),
+            PeerMessage::PartsRequest {
+                hash: h,
+                ranges: vec![(0, 100), (200, 300)]
+            }
+        );
+        let big = request_parts(&h, &[(5 << 30, (5 << 30) + 10)]);
+        assert_eq!(
+            PeerMessage::from_packet(&big).unwrap(),
+            PeerMessage::PartsRequest {
+                hash: h,
+                ranges: vec![(5 << 30, (5 << 30) + 10)]
+            }
+        );
+        // A range that ends before it starts is a protocol error.
+        let mut b = BytesMut::new();
+        b.put_slice(&h.0);
+        for v in [50u32, 0, 0, 10, 0, 0] {
+            b.put_u32_le(v);
+        }
+        assert!(
+            PeerMessage::from_packet(&RawPacket::edonkey(op::REQUEST_PARTS, b.freeze())).is_err()
+        );
+    }
+
+    #[test]
+    fn upload_answers_decode_as_the_downloader_expects() {
+        let h = FileHash([6; 16]);
+        assert_eq!(
+            PeerMessage::from_packet(&filename_answer(&h, "ñandú.epub")).unwrap(),
+            PeerMessage::FileName {
+                hash: h,
+                name: "ñandú.epub".into()
+            }
+        );
+        assert_eq!(
+            PeerMessage::from_packet(&file_status_complete(&h)).unwrap(),
+            PeerMessage::FileStatus {
+                hash: h,
+                parts: None
+            }
+        );
+        let parts = vec![FileHash([1; 16]), FileHash([2; 16])];
+        assert_eq!(
+            PeerMessage::from_packet(&hashset_answer(&h, &parts)).unwrap(),
+            PeerMessage::HashSet {
+                hash: h,
+                parts: parts.clone()
+            }
+        );
+        assert_eq!(
+            PeerMessage::from_packet(&accept_upload()).unwrap(),
+            PeerMessage::AcceptUpload
+        );
+        assert_eq!(
+            PeerMessage::from_packet(&queue_ranking(7)).unwrap(),
+            PeerMessage::QueueRank(7)
+        );
+        let PeerMessage::Data(d) = PeerMessage::from_packet(&sending_part(&h, 10, b"abc")).unwrap()
+        else {
+            panic!("not data")
+        };
+        assert_eq!((d.start, d.end, &d.data[..]), (10, 13, &b"abc"[..]));
+        let big = sending_part(&h, u64::from(u32::MAX) - 1, b"abcd");
+        assert_eq!(big.opcode, op::SENDING_PART_I64);
+        let PeerMessage::Data(d) = PeerMessage::from_packet(&big).unwrap() else {
+            panic!("not data")
+        };
+        assert_eq!(d.end, u64::from(u32::MAX) + 3);
     }
 
     #[test]
