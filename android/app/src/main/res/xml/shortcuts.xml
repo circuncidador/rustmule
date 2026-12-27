@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="change_connection"
+        android:shortcutLongLabel="@string/change_connection"
+        android:shortcutShortLabel="@string/change_connection">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="io.github.circuncidador.rustmule.SetupActivity"
+            android:targetPackage="io.github.circuncidador.rustmule" />
+    </shortcut>
+</shortcuts>
