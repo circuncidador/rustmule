@@ -307,13 +307,15 @@ impl Uploads {
         }
         st.stats.entry(file.hash).or_default().requests += 1;
 
-        // Already uploading to it (it reconnected): the old session is dead.
-        if let Some(pos) = st.active.iter().position(|s| s.peer.user == peer.user) {
-            if st.active[pos].peer.ip != peer.ip {
-                return Ask::Refused; // someone else using its user hash
-            }
-            let old = st.active.swap_remove(pos);
-            old.cancel.cancel();
+        // Already has a slot (another file on a second connection, or a
+        // reconnect while the old session times out): it waits in the queue
+        // like anyone else. Never cancel the running slot for it.
+        if st
+            .active
+            .iter()
+            .any(|s| s.peer.user == peer.user && s.peer.ip != peer.ip)
+        {
+            return Ask::Refused; // someone else using its user hash
         }
         let existing = st.queue.iter().position(|w| w.peer.user == peer.user);
         if let Some(pos) = existing
@@ -988,6 +990,25 @@ mod tests {
         let Ask::Granted(_) = up.request(peer(4, 0), &f) else {
             panic!("a LowID waiter gets a free slot when it asks again")
         };
+    }
+
+    #[test]
+    fn a_second_file_from_the_same_client_waits_without_cancelling_the_first() {
+        let up = Uploads::new(true, 3, 0);
+        let f = file();
+        let Ask::Granted(first) = up.request(peer(1, 4662), &f) else {
+            panic!()
+        };
+        // Same client, another connection: queued, the first slot untouched.
+        let Ask::Queued(1, rx) = up.request(peer(1, 4662), &f) else {
+            panic!("waits for its turn")
+        };
+        assert!(!first.cancel.is_cancelled());
+        assert_eq!(up.view(0).active.len(), 1);
+        // When the first ends, the second gets it (its connection is still open).
+        assert!(up.release(first.id).is_empty());
+        let mut rx = rx;
+        assert!(rx.try_recv().is_ok());
     }
 
     #[test]
