@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-export const PAGES = ['servidores', 'buscar', 'transferencias', 'subidas', 'compartidos', 'kad', 'seguridad', 'registro', 'configuracion'] as const
+export const PAGES = ['servidores', 'buscar', 'transferencias', 'historico', 'subidas', 'compartidos', 'kad', 'seguridad', 'registro', 'configuracion'] as const
 export type Page = (typeof PAGES)[number]
 
 function readPage(): Page {

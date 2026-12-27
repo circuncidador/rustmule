@@ -1,5 +1,11 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ArrowDownUp, Copy, MoreHorizontal, Pause, Play, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, ArrowDownUp, BrushCleaning, Copy, MoreHorizontal, Pause, Play, Trash2, X } from 'lucide-react'
+import { toast } from 'sonner'
+
+import { CommentButton, CommentsDialog, type CommentTarget } from '@/components/comments'
+import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
+import { forEach, useSelection, type Selection } from '@/lib/selection'
 
 import { EmptyState, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
@@ -63,9 +69,50 @@ function PartsBar({ d }: { d: DownloadInfo }) {
   )
 }
 
+const byHash = (d: DownloadInfo) => d.hash
+
 export function TransfersPage() {
+  const queryClient = useQueryClient()
   const downloads = useQuery({ queryKey: ['downloads'], queryFn: api.downloads })
   const list = downloads.data ?? []
+  const sel = useSelection(list, byHash)
+  const [commentsFor, setCommentsFor] = useState<CommentTarget | null>(null)
+  const completed = list.filter((d) => d.state === 'complete').length
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['downloads'] })
+
+  const clear = useMutation({
+    mutationFn: api.clearCompleted,
+    onSuccess: (r) => {
+      toast.success(
+        r.removed === 1
+          ? '1 descarga completada quitada de la lista (el archivo sigue en incoming)'
+          : `${r.removed} descargas completadas quitadas de la lista (los archivos siguen en incoming)`,
+      )
+      refresh()
+    },
+    onError: toastError,
+  })
+  const bulk = useMutation({
+    mutationFn: async (action: 'pause' | 'resume' | 'remove') => {
+      const items = sel.items.filter((d) =>
+        action === 'pause'
+          ? d.state === 'queued' || d.state === 'downloading' || d.state === 'error'
+          : action === 'resume'
+            ? d.state === 'paused'
+            : true,
+      )
+      const fn = action === 'pause' ? api.pauseDownload : action === 'resume' ? api.resumeDownload : api.removeDownload
+      return forEach(items, (d) => fn(d.hash))
+    },
+    onSuccess: (r) => {
+      if (r.failed > 0) toastError(r.error)
+      sel.clear()
+      refresh()
+    },
+    onError: toastError,
+  })
+  const selectedComplete = sel.items.filter((d) => d.state === 'complete').length
+  const selectedActive = sel.count - selectedComplete
   const totalSize = list.reduce((s, d) => s + d.size, 0)
   const totalDone = list.reduce((s, d) => s + d.transferred, 0)
   const speed = list.reduce((s, d) => s + d.speed, 0)
@@ -80,6 +127,11 @@ export function TransfersPage() {
             ? `${list.length} archivos · ${formatBytes(totalDone)} de ${formatBytes(totalSize)} · ${formatSpeed(speed)} · ${connected} ${connected === 1 ? 'fuente conectada' : 'fuentes conectadas'}`
             : 'Cola de descargas.'
         }
+        actions={
+          <Button variant="outline" onClick={() => clear.mutate()} disabled={completed === 0 || clear.isPending}>
+            <BrushCleaning /> Limpiar completadas{completed > 0 ? ` (${completed})` : ''}
+          </Button>
+        }
       />
 
       <Card className="gap-0 py-0">
@@ -88,10 +140,30 @@ export function TransfersPage() {
             Busca un archivo o pega un enlace ed2k en la página de búsqueda.
           </EmptyState>
         ) : (
+          <>
+          <BulkBar sel={sel}>
+            <Button size="sm" variant="outline" onClick={() => bulk.mutate('pause')} disabled={bulk.isPending}>
+              <Pause /> Pausar
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => bulk.mutate('resume')} disabled={bulk.isPending}>
+              <Play /> Reanudar
+            </Button>
+            <Button size="sm" variant="destructive" onClick={() => bulk.mutate('remove')} disabled={bulk.isPending}>
+              {selectedActive > 0 ? <Trash2 /> : <X />}
+              {selectedActive > 0 && selectedComplete > 0
+                ? 'Cancelar y quitar'
+                : selectedActive > 0
+                  ? 'Cancelar descargas'
+                  : 'Quitar de la lista'}
+            </Button>
+          </BulkBar>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-4">Nombre</TableHead>
+                <TableHead className="w-0 pl-4">
+                  <SelectAll sel={sel} />
+                </TableHead>
+                <TableHead>Nombre</TableHead>
                 <TableHead className="text-right">Tamaño</TableHead>
                 <TableHead className="w-56">Progreso</TableHead>
                 <TableHead className="text-right">Velocidad</TableHead>
@@ -102,12 +174,14 @@ export function TransfersPage() {
             </TableHeader>
             <TableBody>
               {list.map((d) => (
-                <DownloadRow key={d.hash} d={d} />
+                <DownloadRow key={d.hash} d={d} sel={sel} onComments={() => setCommentsFor(d)} />
               ))}
             </TableBody>
           </Table>
+          </>
         )}
       </Card>
+      <CommentsDialog file={commentsFor} editable onClose={() => setCommentsFor(null)} />
 
       <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         <span className="flex items-center gap-1.5">
@@ -128,7 +202,7 @@ export function TransfersPage() {
   )
 }
 
-function DownloadRow({ d }: { d: DownloadInfo }) {
+function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; onComments: () => void }) {
   const pause = useMutation({ mutationFn: () => api.pauseDownload(d.hash), onError: toastError })
   const resume = useMutation({ mutationFn: () => api.resumeDownload(d.hash), onError: toastError })
   const remove = useMutation({ mutationFn: () => api.removeDownload(d.hash), onError: toastError })
@@ -136,8 +210,11 @@ function DownloadRow({ d }: { d: DownloadInfo }) {
   const st = STATE_LABEL[d.state]
 
   return (
-    <TableRow>
-      <TableCell className="max-w-[26rem] pl-4">
+    <TableRow data-state={sel.isSelected(d.hash) ? 'selected' : undefined}>
+      <TableCell className="pl-4">
+        <Checkbox checked={sel.isSelected(d.hash)} onChange={() => sel.toggle(d.hash)} label={`Seleccionar ${d.name}`} />
+      </TableCell>
+      <TableCell className="max-w-[26rem]">
         <div className="truncate font-medium" title={d.name}>
           {d.fileName ?? d.name}
         </div>
@@ -182,6 +259,7 @@ function DownloadRow({ d }: { d: DownloadInfo }) {
       </TableCell>
       <TableCell className="pr-4">
         <div className="flex justify-end gap-1">
+          <CommentButton count={d.comments} myRating={d.myRating} onClick={onComments} />
           {d.state === 'paused' ? (
             <Button size="icon-sm" variant="ghost" onClick={() => resume.mutate()} aria-label="Reanudar">
               <Play />
@@ -203,7 +281,15 @@ function DownloadRow({ d }: { d: DownloadInfo }) {
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={() => remove.mutate()}>
-                <Trash2 /> Cancelar descarga
+                {d.state === 'complete' ? (
+                  <>
+                    <X /> Quitar de la lista
+                  </>
+                ) : (
+                  <>
+                    <Trash2 /> Cancelar descarga
+                  </>
+                )}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

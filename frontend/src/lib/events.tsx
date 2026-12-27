@@ -66,6 +66,13 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         case 'kadChanged':
           void queryClient.invalidateQueries({ queryKey: ['kad'] })
           break
+        case 'historyChanged':
+          void queryClient.invalidateQueries({ queryKey: ['history'] })
+          break
+        case 'commentsChanged':
+          void queryClient.invalidateQueries({ queryKey: ['comments', event.hash] })
+          void queryClient.invalidateQueries({ queryKey: ['search'] })
+          break
         case 'uploadsChanged':
           void queryClient.invalidateQueries({ queryKey: ['uploads'] })
           void queryClient.invalidateQueries({ queryKey: ['shared'] })

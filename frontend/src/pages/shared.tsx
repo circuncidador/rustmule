@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, FolderOpen, Loader2, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { CommentButton, CommentsDialog, type CommentTarget } from '@/components/comments'
 import { EmptyState, PageHeader } from '@/components/page'
+import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
+import { useSelection } from '@/lib/selection'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -29,11 +32,14 @@ import { useLive } from '@/lib/events'
 import { formatBytes } from '@/lib/format'
 import { copyText, toastError } from '@/lib/mutations'
 
+const byHash = (f: SharedFileInfo) => f.hash
+
 export function SharedPage() {
   const shared = useQuery({ queryKey: ['shared'], queryFn: api.shared })
   const { status } = useLive()
   const [filter, setFilter] = useState('')
-  const [toDelete, setToDelete] = useState<SharedFileInfo | null>(null)
+  const [toDelete, setToDelete] = useState<SharedFileInfo[] | null>(null)
+  const [commentsFor, setCommentsFor] = useState<CommentTarget | null>(null)
   const rescan = useMutation({
     mutationFn: api.rescanShared,
     onSuccess: () => toast.info('Reescaneando carpetas compartidas…'),
@@ -44,6 +50,7 @@ export function SharedPage() {
     const f = filter.trim().toLowerCase()
     return (shared.data ?? []).filter((s) => !f || s.name.toLowerCase().includes(f))
   }, [shared.data, filter])
+  const sel = useSelection(list, byHash)
   const total = (shared.data ?? []).reduce((s, f) => s + f.size, 0)
   const hashing = status?.hashing
 
@@ -89,10 +96,19 @@ export function SharedPage() {
             Reescanear.
           </EmptyState>
         ) : (
+          <>
+          <BulkBar sel={sel}>
+            <Button size="sm" variant="destructive" onClick={() => setToDelete(sel.items)}>
+              <Trash2 /> Borrar del disco
+            </Button>
+          </BulkBar>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-4">Nombre</TableHead>
+                <TableHead className="w-0 pl-4">
+                  <SelectAll sel={sel} />
+                </TableHead>
+                <TableHead>Nombre</TableHead>
                 <TableHead className="text-right">Tamaño</TableHead>
                 <TableHead className="text-right">Subido</TableHead>
                 <TableHead>Hash eD2k</TableHead>
@@ -101,8 +117,15 @@ export function SharedPage() {
             </TableHeader>
             <TableBody>
               {list.map((f) => (
-                <TableRow key={f.hash}>
-                  <TableCell className="max-w-[28rem] pl-4">
+                <TableRow key={f.hash} data-state={sel.isSelected(f.hash) ? 'selected' : undefined}>
+                  <TableCell className="pl-4">
+                    <Checkbox
+                      checked={sel.isSelected(f.hash)}
+                      onChange={() => sel.toggle(f.hash)}
+                      label={`Seleccionar ${f.name}`}
+                    />
+                  </TableCell>
+                  <TableCell className="max-w-[28rem]">
                     <div className="truncate font-medium" title={f.name}>
                       {f.name}
                     </div>
@@ -120,6 +143,7 @@ export function SharedPage() {
                   <TableCell className="text-muted-foreground font-mono text-xs">{f.hash}</TableCell>
                   <TableCell className="pr-4">
                     <div className="flex justify-end gap-1">
+                      <CommentButton count={f.comments} myRating={f.myRating} onClick={() => setCommentsFor(f)} />
                       <Button size="sm" variant="ghost" onClick={() => copyText(f.link)}>
                         <Copy /> Enlace
                       </Button>
@@ -127,7 +151,7 @@ export function SharedPage() {
                         size="icon-sm"
                         variant="ghost"
                         className="text-muted-foreground hover:text-destructive"
-                        onClick={() => setToDelete(f)}
+                        onClick={() => setToDelete([f])}
                         aria-label={`Borrar ${f.name} del disco`}
                         title="Borrar del disco"
                       >
@@ -139,39 +163,82 @@ export function SharedPage() {
               ))}
             </TableBody>
           </Table>
+          </>
         )}
       </Card>
 
-      <DeleteSharedDialog file={toDelete} onClose={() => setToDelete(null)} />
+      <DeleteSharedDialog
+        files={toDelete}
+        onClose={() => setToDelete(null)}
+        onDone={() => sel.clear()}
+      />
+      <CommentsDialog file={commentsFor} editable onClose={() => setCommentsFor(null)} />
     </div>
   )
 }
 
-function DeleteSharedDialog({ file, onClose }: { file: SharedFileInfo | null; onClose: () => void }) {
+function DeleteSharedDialog({
+  files,
+  onClose,
+  onDone,
+}: {
+  files: SharedFileInfo[] | null
+  onClose: () => void
+  onDone: () => void
+}) {
   const queryClient = useQueryClient()
   const remove = useMutation({
-    mutationFn: (hash: string) => api.deleteShared(hash),
-    onSuccess: () => {
-      toast.success('Archivo borrado del disco')
+    // One after another: each deletion rescans the folders.
+    mutationFn: async (list: SharedFileInfo[]) => {
+      let ok = 0
+      let firstError: unknown
+      for (const f of list) {
+        try {
+          await api.deleteShared(f.hash)
+          ok += 1
+        } catch (e) {
+          firstError ??= e
+        }
+      }
+      return { ok, failed: list.length - ok, firstError }
+    },
+    onSuccess: (r) => {
+      if (r.ok > 0) toast.success(r.ok === 1 ? 'Archivo borrado del disco' : `${r.ok} archivos borrados del disco`)
+      if (r.failed > 0) toastError(r.firstError)
       void queryClient.invalidateQueries({ queryKey: ['shared'] })
+      onDone()
       onClose()
     },
     onError: toastError,
   })
+  const n = files?.length ?? 0
   return (
-    <Dialog open={file !== null} onOpenChange={(open) => !open && !remove.isPending && onClose()}>
+    <Dialog open={files !== null} onOpenChange={(open) => !open && !remove.isPending && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>¿Borrar del disco?</DialogTitle>
+          <DialogTitle>{n === 1 ? '¿Borrar del disco?' : `¿Borrar ${n} archivos del disco?`}</DialogTitle>
           <DialogDescription>
-            Se borrará el archivo de tu disco, no solo de la lista. No se puede deshacer.
+            {n === 1
+              ? 'Se borrará el archivo de tu disco, no solo de la lista. No se puede deshacer.'
+              : 'Se borrarán los archivos de tu disco, no solo de la lista. No se puede deshacer.'}
           </DialogDescription>
         </DialogHeader>
-        {file ? (
-          <div className="bg-muted/50 space-y-1 rounded-md border p-3 text-sm">
-            <div className="font-medium break-all">{file.name}</div>
-            <div className="text-muted-foreground font-mono text-xs break-all">{file.path}</div>
-            <div className="text-muted-foreground text-xs">{formatBytes(file.size)}</div>
+        {files ? (
+          <div className="bg-muted/50 max-h-60 space-y-2 overflow-y-auto rounded-md border p-3 text-sm">
+            {files.slice(0, 8).map((file) => (
+              <div key={file.hash} className="space-y-0.5">
+                <div className="font-medium break-all">{file.name}</div>
+                <div className="text-muted-foreground font-mono text-xs break-all">
+                  {file.path} · {formatBytes(file.size)}
+                </div>
+              </div>
+            ))}
+            {n > 8 ? <div className="text-muted-foreground text-xs">…y {n - 8} más</div> : null}
+            {n > 1 ? (
+              <div className="text-muted-foreground border-t pt-2 text-xs">
+                Total: {formatBytes(files.reduce((s, f) => s + f.size, 0))}
+              </div>
+            ) : null}
           </div>
         ) : null}
         <DialogFooter>
@@ -180,7 +247,7 @@ function DeleteSharedDialog({ file, onClose }: { file: SharedFileInfo | null; on
           </Button>
           <Button
             variant="destructive"
-            onClick={() => file && remove.mutate(file.hash)}
+            onClick={() => files && remove.mutate(files)}
             disabled={remove.isPending}
           >
             {remove.isPending ? <Loader2 className="animate-spin" /> : <Trash2 />}

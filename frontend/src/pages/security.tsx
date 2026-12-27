@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import {
   Ban,
@@ -14,6 +14,8 @@ import {
 import { toast } from 'sonner'
 
 import { EmptyState, PageHeader } from '@/components/page'
+import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
+import { forEach, useSelection } from '@/lib/selection'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,12 +27,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { api } from '@/lib/api'
+import { api, type BanInfo } from '@/lib/api'
 import { useLive } from '@/lib/events'
 import { formatNumber } from '@/lib/format'
 import { toastError } from '@/lib/mutations'
 import { useSecurity } from '@/lib/security'
 import { cn } from '@/lib/utils'
+
+const byIp = (b: BanInfo) => b.ip
 
 export function SecurityPage() {
   const sec = useSecurity()
@@ -45,6 +49,18 @@ export function SecurityPage() {
   })
   const s = sec.data
   const conn = status?.connection
+  const bans = useMemo(() => sec.data?.bans ?? [], [sec.data])
+  const sel = useSelection(bans, byIp)
+  const unbanMany = useMutation({
+    mutationFn: (ips: string[]) => forEach(ips, (ip) => api.unban(ip)),
+    onSuccess: (r) => {
+      if (r.ok > 0) toast.success(r.ok === 1 ? 'Baneo retirado' : `${r.ok} baneos retirados`)
+      if (r.failed > 0) toastError(r.error)
+      sel.clear()
+      void sec.refetch()
+    },
+    onError: toastError,
+  })
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -162,10 +178,24 @@ export function SecurityPage() {
                 Se banea a quien envía datos corruptos o rompe el protocolo varias veces.
               </EmptyState>
             ) : (
+              <>
+              <BulkBar sel={sel}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => unbanMany.mutate(sel.items.map((b) => b.ip))}
+                  disabled={unbanMany.isPending}
+                >
+                  Retirar baneos
+                </Button>
+              </BulkBar>
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="pl-4">IP</TableHead>
+                    <TableHead className="w-0 pl-4">
+                      <SelectAll sel={sel} />
+                    </TableHead>
+                    <TableHead>IP</TableHead>
                     <TableHead>Motivo</TableHead>
                     <TableHead>Hasta</TableHead>
                     <TableHead className="w-0 pr-4" />
@@ -173,8 +203,15 @@ export function SecurityPage() {
                 </TableHeader>
                 <TableBody>
                   {s.bans.map((b) => (
-                    <TableRow key={b.ip}>
-                      <TableCell className="pl-4 font-mono text-xs">{b.ip}</TableCell>
+                    <TableRow key={b.ip} data-state={sel.isSelected(b.ip) ? 'selected' : undefined}>
+                      <TableCell className="pl-4">
+                        <Checkbox
+                          checked={sel.isSelected(b.ip)}
+                          onChange={() => sel.toggle(b.ip)}
+                          label={`Seleccionar ${b.ip}`}
+                        />
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{b.ip}</TableCell>
                       <TableCell>{b.reason}</TableCell>
                       <TableCell className="text-muted-foreground text-xs">
                         {new Date(b.until * 1000).toLocaleString('es-ES')}
@@ -188,6 +225,7 @@ export function SecurityPage() {
                   ))}
                 </TableBody>
               </Table>
+              </>
             )}
           </Card>
 

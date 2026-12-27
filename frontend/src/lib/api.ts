@@ -88,6 +88,13 @@ export interface SearchEntry {
   lengthSecs: number | null
   bitrate: number | null
   codec: string | null
+  album: string | null
+  title: string | null
+  /** Users' rating from the server, 1 (fake) to 5 (excellent). */
+  rating: number | null
+  format: string | null
+  /** Comments and ratings known from other people. */
+  comments: number
   link: string
   known: boolean
 }
@@ -123,6 +130,41 @@ export interface DownloadInfo {
   error: string | null
   addedAt: number
   link: string
+  myRating: number
+  comments: number
+}
+
+export interface HistoryEntry {
+  hash: string
+  name: string
+  size: number
+  addedAt: number
+  completedAt: number
+  link: string
+  myRating: number
+  comments: number
+}
+
+export interface FileNote {
+  rating: number
+  comment: string
+}
+
+export interface RemoteNote {
+  origin: 'peer' | 'kad'
+  from: string
+  name: string
+  rating: number
+  comment: string
+  at: number
+}
+
+export interface FileComments {
+  hash: string
+  mine: FileNote | null
+  others: RemoteNote[]
+  average: number | null
+  searching: boolean
 }
 
 export interface BanInfo {
@@ -164,6 +206,8 @@ export interface SharedFileInfo {
   uploaded: number
   /** Upload requests for this file since rustmule started. */
   requests: number
+  myRating: number
+  comments: number
 }
 
 export type UploadState = 'connecting' | 'uploading'
@@ -268,6 +312,8 @@ export type EngineEvent =
   | { type: 'settingsChanged' }
   | { type: 'kadChanged' }
   | { type: 'uploadsChanged' }
+  | { type: 'historyChanged' }
+  | { type: 'commentsChanged'; hash: string }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'resync' }
   | { type: 'logLine'; data: LogEntry }
@@ -335,6 +381,16 @@ export const api = {
   addDownload: (e: Pick<SearchEntry, 'hash' | 'name' | 'size'>) =>
     request<DownloadInfo>('POST', '/downloads', { hash: e.hash, name: e.name, size: e.size }),
   removeDownload: (hash: string) => request<void>('DELETE', `/downloads/${hash}`),
+  clearCompleted: () => request<{ removed: number }>('POST', '/downloads/clear-completed'),
+
+  history: () => request<HistoryEntry[]>('GET', '/history'),
+  removeHistory: (hashes: string[]) => request<{ removed: number }>('POST', '/history/remove', { hashes }),
+  clearHistory: () => request<{ removed: number }>('DELETE', '/history'),
+
+  comments: (hash: string) => request<FileComments>('GET', `/comments/${enc(hash)}`),
+  setComment: (hash: string, rating: number, comment: string) =>
+    request<FileComments>('PUT', `/comments/${enc(hash)}`, { rating, comment }),
+  searchComments: (hash: string, size: number) => request<void>('POST', `/comments/${enc(hash)}/search`, { size }),
   pauseDownload: (hash: string) => request<void>('POST', `/downloads/${hash}/pause`),
   resumeDownload: (hash: string) => request<void>('POST', `/downloads/${hash}/resume`),
 

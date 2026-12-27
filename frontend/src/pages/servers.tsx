@@ -1,9 +1,11 @@
-import { useRef, useState, type FormEvent } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileUp, Lock, MessageSquare, Plug, Plus, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState, PageHeader } from '@/components/page'
+import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
+import { forEach, useSelection, type Selection } from '@/lib/selection'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -31,7 +33,10 @@ import { useLive } from '@/lib/events'
 import { formatNumber, formatTime } from '@/lib/format'
 import { toastError } from '@/lib/mutations'
 
+const byId = (s: ServerInfo) => s.id
+
 export function ServersPage() {
+  const queryClient = useQueryClient()
   const servers = useQuery({ queryKey: ['servers'], queryFn: api.servers })
   const messages = useQuery({ queryKey: ['serverMessages'], queryFn: api.serverMessages })
   const { status } = useLive()
@@ -50,9 +55,22 @@ export function ServersPage() {
     onError: toastError,
   })
 
-  const list = [...(servers.data ?? [])].sort(
-    (a, b) => (b.users ?? -1) - (a.users ?? -1) || a.id.localeCompare(b.id),
+  const list = useMemo(
+    () =>
+      [...(servers.data ?? [])].sort((a, b) => (b.users ?? -1) - (a.users ?? -1) || a.id.localeCompare(b.id)),
+    [servers.data],
   )
+  const sel = useSelection(list, byId)
+  const removeMany = useMutation({
+    mutationFn: (ids: string[]) => forEach(ids, (id) => api.removeServer(id)),
+    onSuccess: (r) => {
+      if (r.ok > 0) toast.success(r.ok === 1 ? '1 servidor eliminado' : `${r.ok} servidores eliminados`)
+      if (r.failed > 0) toastError(r.error)
+      sel.clear()
+      void queryClient.invalidateQueries({ queryKey: ['servers'] })
+    },
+    onError: toastError,
+  })
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -91,10 +109,24 @@ export function ServersPage() {
             También puedes definir <code>RUSTMULE_SERVERS</code> en el docker-compose.
           </EmptyState>
         ) : (
+          <>
+          <BulkBar sel={sel}>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => removeMany.mutate(sel.items.map((s) => s.id))}
+              disabled={removeMany.isPending}
+            >
+              <Trash2 /> Eliminar servidores
+            </Button>
+          </BulkBar>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-4">Nombre</TableHead>
+                <TableHead className="w-0 pl-4">
+                  <SelectAll sel={sel} />
+                </TableHead>
+                <TableHead>Nombre</TableHead>
                 <TableHead>Dirección</TableHead>
                 <TableHead className="text-right">Usuarios</TableHead>
                 <TableHead className="text-right">Archivos</TableHead>
@@ -109,12 +141,14 @@ export function ServersPage() {
                   key={s.id}
                   server={s}
                   active={s.id === connectedId}
+                  sel={sel}
                   onConnect={() => connect.mutate(s.id)}
                   onRemove={() => remove.mutate(s.id)}
                 />
               ))}
             </TableBody>
           </Table>
+          </>
         )}
       </Card>
 
@@ -147,17 +181,22 @@ export function ServersPage() {
 function ServerRow({
   server: s,
   active,
+  sel,
   onConnect,
   onRemove,
 }: {
   server: ServerInfo
   active: boolean
+  sel: Selection
   onConnect: () => void
   onRemove: () => void
 }) {
   return (
-    <TableRow data-state={active ? 'selected' : undefined}>
-      <TableCell className="max-w-80 pl-4">
+    <TableRow data-state={active || sel.isSelected(s.id) ? 'selected' : undefined}>
+      <TableCell className="pl-4">
+        <Checkbox checked={sel.isSelected(s.id)} onChange={() => sel.toggle(s.id)} label={`Seleccionar ${s.id}`} />
+      </TableCell>
+      <TableCell className="max-w-80">
         <div className="flex items-center gap-2">
           <span className="truncate font-medium">{s.name ?? 'Sin nombre'}</span>
           {active ? <Badge variant="success">actual</Badge> : null}
