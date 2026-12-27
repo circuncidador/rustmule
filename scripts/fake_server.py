@@ -135,7 +135,20 @@ CATALOG = [
     ("Kevin MacLeod - Local Forecast.mp3", 7_340_032, "Audio"),
     ("Blender 4.5 manual.pdf", 48_234_496, "Doc"),
     ("public-domain-books-collection.zip", 1_288_490_188, "Arc"),
+    ("Sintel (2010) 4K ESPAÑOL COMPLETA.exe", 2_097_152, "Pro"),
 ]
+
+# Extra tags some results carry, as eservers send them: media information
+# and the users' rating (eMule reads it as the low nibble divided by 3).
+EXTRA_TAGS = {
+    "Kevin MacLeod - Local Forecast.mp3": [
+        ("str", 0xD0, "Kevin MacLeod"), ("str", 0xD1, "Royalty Free"), ("str", 0xD2, "Local Forecast"),
+        ("u32", 0xD3, 263), ("u32", 0xD4, 320), ("str", 0xD5, "mp3"), ("u32", 0xF7, 15),
+    ],
+    "Sintel (2010) 4K.mkv": [("u32", 0xD3, 888), ("u32", 0xD4, 12_000), ("str", 0xD5, "h264"), ("u32", 0xF7, 12)],
+    "Big Buck Bunny (2008) 1080p.mkv": [("u32", 0xD3, 596), ("str", 0xD5, "h264")],
+    "Sintel (2010) 4K ESPAÑOL COMPLETA.exe": [("u32", 0xF7, 3)],
+}
 
 
 def results_for(query: str, extra):
@@ -152,6 +165,8 @@ def results_for(query: str, extra):
                 tag_u32(0x15, random.randint(1, 250)), tag_u32(0x30, random.randint(0, 40))]
         if size >> 32:
             tags.append(tag_u32(0x3A, size >> 32))
+        for kind, tid, value in EXTRA_TAGS.get(name, []):
+            tags.append(tag_str(tid, value) if kind == "str" else tag_u32(tid, value))
         body += struct.pack("<I", len(tags)) + b"".join(tags)
     return body + b"\x00"
 
