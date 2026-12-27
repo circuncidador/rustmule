@@ -387,6 +387,7 @@ export const api = {
     request<ServerInfo>('POST', '/servers', { host, port, name: name || null }),
   removeServer: (id: string) => request<void>('DELETE', `/servers/${enc(id)}`),
   importServerMet: (file: Blob) => request<{ added: number }>('POST', '/servers/import', file),
+  importServerMetUrl: (url: string) => request<{ added: number }>('POST', '/servers/import/url', { url }),
 
   kad: () => request<KadStatus>('GET', '/kad'),
   importNodesDat: (file: Blob) => request<{ added: number }>('POST', '/kad/nodes', file),

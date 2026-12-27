@@ -44,6 +44,7 @@ pub(crate) fn router(
         .route("/status", get(status))
         .route("/servers", get(servers).post(add_server))
         .route("/servers/import", post(import_server_met))
+        .route("/servers/import/url", post(import_server_met_url))
         .route("/kad", get(kad_status))
         .route("/kad/nodes", post(import_nodes_dat))
         .route("/kad/nodes/url", post(import_nodes_dat_url))
@@ -317,6 +318,17 @@ async fn import_nodes_dat_url(
         .await
         .map_err(|msg| ApiError(EngineError::InvalidInput(msg)))?;
     let added = e.import_nodes_dat(&data)?;
+    Ok(Json(Imported { added }))
+}
+
+async fn import_server_met_url(
+    State(e): State<Engine>,
+    Json(req): Json<NodesUrl>,
+) -> ApiResult<Json<Imported>> {
+    let data = crate::fetch::server_met(&req.url)
+        .await
+        .map_err(|msg| ApiError(EngineError::InvalidInput(msg)))?;
+    let added = e.import_server_met(&data)?;
     Ok(Json(Imported { added }))
 }
 
