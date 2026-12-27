@@ -93,9 +93,9 @@ export function HistoryPage() {
                     <SelectAll sel={sel} />
                   </TableHead>
                   <TableHead>Nombre</TableHead>
-                  <TableHead className="text-right">Tamaño</TableHead>
-                  <TableHead>Terminada</TableHead>
-                  <TableHead>Tu valoración</TableHead>
+                  <TableHead className="hidden text-right sm:table-cell">Tamaño</TableHead>
+                  <TableHead className="hidden sm:table-cell">Terminada</TableHead>
+                  <TableHead className="hidden md:table-cell">Tu valoración</TableHead>
                   <TableHead className="w-0 pr-4" />
                 </TableRow>
               </TableHeader>
@@ -109,17 +109,20 @@ export function HistoryPage() {
                         label={`Seleccionar ${h.name}`}
                       />
                     </TableCell>
-                    <TableCell className="max-w-[28rem]">
+                    <TableCell className="max-w-[48vw] sm:max-w-[28rem]">
                       <div className="truncate font-medium" title={h.name}>
                         {h.name}
                       </div>
-                      <div className="text-muted-foreground font-mono text-[11px]">{h.hash}</div>
+                      <div className="text-muted-foreground hidden font-mono text-[11px] sm:block">{h.hash}</div>
+                      <div className="text-muted-foreground tabular text-xs sm:hidden">
+                        {formatBytes(h.size)} · {formatTime(h.completedAt)}
+                      </div>
                     </TableCell>
-                    <TableCell className="tabular text-right">{formatBytes(h.size)}</TableCell>
-                    <TableCell className="tabular text-muted-foreground text-sm whitespace-nowrap">
+                    <TableCell className="tabular hidden text-right sm:table-cell">{formatBytes(h.size)}</TableCell>
+                    <TableCell className="tabular text-muted-foreground hidden text-sm whitespace-nowrap sm:table-cell">
                       {formatTime(h.completedAt)}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="hidden md:table-cell">
                       {h.myRating ? <RatingBadge rating={h.myRating} /> : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className="pr-4">

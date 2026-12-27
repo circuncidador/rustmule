@@ -27,7 +27,7 @@ export function ConnectionControl() {
   if (!c || c.state === 'disconnected') {
     return (
       <div className="flex items-center gap-2">
-        <Badge variant="outline" className="text-muted-foreground">
+        <Badge variant="outline" className="text-muted-foreground hidden sm:inline-flex">
           <Unplug /> Desconectado
         </Badge>
         <Button size="sm" disabled={busy || !status} onClick={() => run(() => api.connect())}>
@@ -74,8 +74,16 @@ export function ConnectionControl() {
         )}
         {c.serverName ?? c.serverId}
       </span>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => run(api.disconnect)}>
-        Desconectar
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => run(api.disconnect)}
+        aria-label="Desconectar"
+        title="Desconectar"
+      >
+        <Unplug className="sm:hidden" />
+        <span className="hidden sm:inline">Desconectar</span>
       </Button>
     </div>
   )

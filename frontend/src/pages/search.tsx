@@ -397,29 +397,32 @@ function SearchResults({ id }: { id: number }) {
           <TableHeader>
             <TableRow>
               {head('name', 'Nombre', 'pl-4')}
-              {head('size', 'Tamaño', 'text-right')}
-              {head('sources', 'Fuentes')}
-              {head('type', 'Tipo')}
+              {head('size', 'Tamaño', 'hidden text-right sm:table-cell')}
+              {head('sources', 'Fuentes', 'hidden sm:table-cell')}
+              {head('type', 'Tipo', 'hidden md:table-cell')}
               <TableHead className="w-0 pr-4" />
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((r) => (
               <TableRow key={r.hash}>
-                <TableCell className="max-w-[28rem] pl-4">
-                  <div className="flex items-center gap-2">
+                <TableCell className="max-w-[48vw] pl-4 sm:max-w-[28rem]">
+                  <div className="flex flex-wrap items-center gap-x-2 sm:flex-nowrap">
                     <span className="truncate font-medium" title={r.name}>
                       {r.name}
                     </span>
                     {r.rating ? <RatingBadge rating={r.rating} className="shrink-0" /> : null}
                   </div>
                   <MediaInfo entry={r} />
+                  <div className="text-muted-foreground tabular text-xs sm:hidden">
+                    {formatBytes(r.size)} · {r.sources} fuentes ({r.completeSources} completas)
+                  </div>
                 </TableCell>
-                <TableCell className="tabular text-right">{formatBytes(r.size)}</TableCell>
-                <TableCell>
+                <TableCell className="tabular hidden text-right sm:table-cell">{formatBytes(r.size)}</TableCell>
+                <TableCell className="hidden sm:table-cell">
                   <SourcesBar sources={r.sources} complete={r.completeSources} />
                 </TableCell>
-                <TableCell>
+                <TableCell className="hidden md:table-cell">
                   <Badge variant="outline">{fileTypeLabel(r.fileType)}</Badge>
                 </TableCell>
                 <TableCell className="pr-4">
@@ -461,12 +464,17 @@ function SearchResults({ id }: { id: number }) {
                       <Copy />
                     </Button>
                     {r.known ? (
-                      <Button size="sm" variant="ghost" disabled>
-                        <Check /> En cola
+                      <Button size="sm" variant="ghost" disabled aria-label="En cola">
+                        <Check /> <span className="hidden sm:inline">En cola</span>
                       </Button>
                     ) : (
-                      <Button size="sm" onClick={() => download.mutate(r)} disabled={download.isPending}>
-                        <Download /> Descargar
+                      <Button
+                        size="sm"
+                        onClick={() => download.mutate(r)}
+                        disabled={download.isPending}
+                        aria-label="Descargar"
+                      >
+                        <Download /> <span className="hidden sm:inline">Descargar</span>
                       </Button>
                     )}
                   </div>

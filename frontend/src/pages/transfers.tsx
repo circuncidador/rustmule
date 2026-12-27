@@ -164,11 +164,13 @@ export function TransfersPage() {
                   <SelectAll sel={sel} />
                 </TableHead>
                 <TableHead>Nombre</TableHead>
-                <TableHead className="text-right">Tamaño</TableHead>
-                <TableHead className="w-56">Progreso</TableHead>
-                <TableHead className="text-right">Velocidad</TableHead>
-                <TableHead title="Conectadas / conocidas">Fuentes</TableHead>
-                <TableHead>Estado</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">Tamaño</TableHead>
+                <TableHead className="hidden w-56 sm:table-cell">Progreso</TableHead>
+                <TableHead className="hidden text-right md:table-cell">Velocidad</TableHead>
+                <TableHead className="hidden md:table-cell" title="Conectadas / conocidas">
+                  Fuentes
+                </TableHead>
+                <TableHead className="hidden sm:table-cell">Estado</TableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
             </TableHeader>
@@ -214,7 +216,7 @@ function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; 
       <TableCell className="pl-4">
         <Checkbox checked={sel.isSelected(d.hash)} onChange={() => sel.toggle(d.hash)} label={`Seleccionar ${d.name}`} />
       </TableCell>
-      <TableCell className="max-w-[26rem]">
+      <TableCell className="max-w-[52vw] sm:max-w-[26rem]">
         <div className="truncate font-medium" title={d.name}>
           {d.fileName ?? d.name}
         </div>
@@ -223,11 +225,25 @@ function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; 
             <AlertTriangle className="size-3" /> {d.error}
           </div>
         ) : (
-          <div className="text-muted-foreground font-mono text-[11px]">{d.hash}</div>
+          <div className="text-muted-foreground hidden font-mono text-[11px] sm:block">{d.hash}</div>
         )}
+        {/* Phones: progress and state under the name. */}
+        <div className="mt-1 space-y-1 sm:hidden">
+          <PartsBar d={d} />
+          <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-xs">
+            <Badge variant={st.variant}>{st.label}</Badge>
+            <span className="tabular">
+              {pct.toFixed(1)}% de {formatBytes(d.size)}
+            </span>
+            {d.speed > 0 ? <span className="tabular">{formatSpeed(d.speed)}</span> : null}
+            <span className="tabular">
+              {d.activeSources}/{d.sources} fuentes
+            </span>
+          </div>
+        </div>
       </TableCell>
-      <TableCell className="tabular text-right">{formatBytes(d.size)}</TableCell>
-      <TableCell>
+      <TableCell className="tabular hidden text-right sm:table-cell">{formatBytes(d.size)}</TableCell>
+      <TableCell className="hidden sm:table-cell">
         <div className="flex items-center gap-2">
           <PartsBar d={d} />
           <span className="tabular text-muted-foreground w-12 text-right text-xs">
@@ -235,8 +251,8 @@ function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; 
           </span>
         </div>
       </TableCell>
-      <TableCell className="tabular text-right">{formatSpeed(d.speed)}</TableCell>
-      <TableCell>
+      <TableCell className="tabular hidden text-right md:table-cell">{formatSpeed(d.speed)}</TableCell>
+      <TableCell className="hidden md:table-cell">
         <Tooltip>
           <TooltipTrigger asChild>
             <div className="tabular flex items-baseline gap-1 text-sm whitespace-nowrap">
@@ -254,11 +270,11 @@ function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; 
           </TooltipContent>
         </Tooltip>
       </TableCell>
-      <TableCell>
+      <TableCell className="hidden sm:table-cell">
         <Badge variant={st.variant}>{st.label}</Badge>
       </TableCell>
-      <TableCell className="pr-4">
-        <div className="flex justify-end gap-1">
+      <TableCell className="pr-2 sm:pr-4">
+        <div className="flex justify-end gap-0.5 sm:gap-1">
           <CommentButton count={d.comments} myRating={d.myRating} onClick={onComments} />
           {d.state === 'paused' ? (
             <Button size="icon-sm" variant="ghost" onClick={() => resume.mutate()} aria-label="Reanudar">

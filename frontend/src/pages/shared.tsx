@@ -109,9 +109,9 @@ export function SharedPage() {
                   <SelectAll sel={sel} />
                 </TableHead>
                 <TableHead>Nombre</TableHead>
-                <TableHead className="text-right">Tamaño</TableHead>
-                <TableHead className="text-right">Subido</TableHead>
-                <TableHead>Hash eD2k</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">Tamaño</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">Subido</TableHead>
+                <TableHead className="hidden lg:table-cell">Hash eD2k</TableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
             </TableHeader>
@@ -125,7 +125,7 @@ export function SharedPage() {
                       label={`Seleccionar ${f.name}`}
                     />
                   </TableCell>
-                  <TableCell className="max-w-[28rem]">
+                  <TableCell className="max-w-[48vw] sm:max-w-[28rem]">
                     <div className="truncate font-medium" title={f.name}>
                       {f.name}
                     </div>
@@ -133,19 +133,19 @@ export function SharedPage() {
                       {f.path}
                     </div>
                   </TableCell>
-                  <TableCell className="tabular text-right">{formatBytes(f.size)}</TableCell>
+                  <TableCell className="tabular hidden text-right sm:table-cell">{formatBytes(f.size)}</TableCell>
                   <TableCell
-                    className="tabular text-right"
+                    className="tabular hidden text-right sm:table-cell"
                     title={`${f.requests} ${f.requests === 1 ? 'petición' : 'peticiones'} desde que arrancó rustmule`}
                   >
                     {f.uploaded > 0 ? formatBytes(f.uploaded) : <span className="text-muted-foreground">—</span>}
                   </TableCell>
-                  <TableCell className="text-muted-foreground font-mono text-xs">{f.hash}</TableCell>
+                  <TableCell className="text-muted-foreground hidden font-mono text-xs lg:table-cell">{f.hash}</TableCell>
                   <TableCell className="pr-4">
                     <div className="flex justify-end gap-1">
                       <CommentButton count={f.comments} myRating={f.myRating} onClick={() => setCommentsFor(f)} />
-                      <Button size="sm" variant="ghost" onClick={() => copyText(f.link)}>
-                        <Copy /> Enlace
+                      <Button size="sm" variant="ghost" onClick={() => copyText(f.link)} aria-label="Copiar enlace">
+                        <Copy /> <span className="hidden sm:inline">Enlace</span>
                       </Button>
                       <Button
                         size="icon-sm"
