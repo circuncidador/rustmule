@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.4.0](https://github.com/circuncidador/rustmule/compare/v0.3.0...v0.4.0) (2026-12-27)
+
+
+### Novedades
+
+* app Android que ejecuta rustmuled con la web de siempre ([5293517](https://github.com/circuncidador/rustmule/commit/5293517d547ba42598ef87a8233d9a98f84e5858))
+* barra superior y tablas adaptadas al móvil ([399ef4c](https://github.com/circuncidador/rustmule/commit/399ef4c448b1c53b920c67c4eba640dae8944a4b))
+* comentarios, valoraciones y metadatos en el protocolo ([aae02e6](https://github.com/circuncidador/rustmule/commit/aae02e606c6b711172e5a7be80db3a7adc4d2ade))
+* descargar la lista de servidores con un botón ([a21d33e](https://github.com/circuncidador/rustmule/commit/a21d33eadb2204340f567a36b4ccd4e94b0a99f0))
+* el frontal usa el puente de la app Android ([b8be4da](https://github.com/circuncidador/rustmule/commit/b8be4daef0bc456486228a1335746b9fe7ca4b67))
+* histórico, limpiar completadas y comentarios como eMule ([67faeca](https://github.com/circuncidador/rustmule/commit/67faecaffe1d79558c75b7997c447f0ac70ec619))
+* histórico, selección múltiple, información y comentarios en la interfaz ([16a81ba](https://github.com/circuncidador/rustmule/commit/16a81ba1aeed03255b20a60871f9cbd22a0b59ed))
+* la app Android puede conectarse a rustmule en un ordenador ([7d0674a](https://github.com/circuncidador/rustmule/commit/7d0674a161d03ba01e117449f34ff933e02e597f))
+* modo escritorio con la web servida por rustmuled ([0fa1d03](https://github.com/circuncidador/rustmule/commit/0fa1d03f6c69db7384eecf109d4e69cd24f33a50))
+* página Subidas y ajustes de subida en la interfaz ([df38e94](https://github.com/circuncidador/rustmule/commit/df38e94d96c21f044be62368a169f8052407fe87))
+* pedir la contraseña en la web cuando rustmule la tiene ([3607cc8](https://github.com/circuncidador/rustmule/commit/3607cc8a5622b6fc964b38a4321cecf3bdf91a4d))
+* protocolo para servir archivos y publicar en Kad ([e95cb7a](https://github.com/circuncidador/rustmule/commit/e95cb7a87bcb758421457df4b15c485816b5b570))
+* subidas cifradas con cola, conexiones y límite de velocidad ([d289d78](https://github.com/circuncidador/rustmule/commit/d289d780b7f33b3bb920a3b311de73971342e52f))
+* token opcional en la API y certificados raíz en Android ([2a6b4f2](https://github.com/circuncidador/rustmule/commit/2a6b4f2d5bfbd83b69a069706a0148c9fa619167))
+* zip de Windows para usar rustmule con doble clic ([0a45ed5](https://github.com/circuncidador/rustmule/commit/0a45ed537c1651c49c9f7ff22d4f15843221aecd))
+
+
+### Correcciones
+
+* mensajes de espera de la app sin cortar en acentos ([2f6c323](https://github.com/circuncidador/rustmule/commit/2f6c323d032ac7396e87ecdc16d8f7a2b9118847))
+* no cancelar el hueco de subida cuando el mismo cliente pide otro fichero ([d55b61c](https://github.com/circuncidador/rustmule/commit/d55b61c753a6a53413e189aed2503156da495946))
+
+
+### Documentación
+
+* app para Android en el README ([42c16b2](https://github.com/circuncidador/rustmule/commit/42c16b2b2bec5deaf31a86a39ce02694f75c7418))
+* capturas nuevas y configuración de la app Android en el README ([7421758](https://github.com/circuncidador/rustmule/commit/74217589d3505cb214b0a75298b319f7e916dba0))
+* histórico, selección múltiple y comentarios en el README ([88ae997](https://github.com/circuncidador/rustmule/commit/88ae9976a0bff958ed8ba79184ef53c89ff02dd7))
+* README para cualquiera y lo técnico en docs/AVANZADO.md ([154e4b7](https://github.com/circuncidador/rustmule/commit/154e4b71be5b40145251e889a070254543c17cc6))
+* subidas en el README y compartir activado en docker-compose ([ba7b92b](https://github.com/circuncidador/rustmule/commit/ba7b92ba17c89fbe2853b5e0b1bb51e91fc261c8))
+
 ## [0.3.0](https://github.com/circuncidador/rustmule/compare/v0.2.0...v0.3.0) (2026-12-27)
 
 
