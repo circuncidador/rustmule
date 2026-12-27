@@ -315,6 +315,21 @@ pub struct SearchEntry {
     pub bitrate: Option<u32>,
     /// Codec.
     pub codec: Option<String>,
+    /// Media album.
+    #[serde(default)]
+    pub album: Option<String>,
+    /// Media title.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Users' rating from the server, 1 (fake) to 5 (excellent).
+    #[serde(default)]
+    pub rating: Option<u8>,
+    /// File format the publisher tagged.
+    #[serde(default)]
+    pub format: Option<String>,
+    /// Comments and ratings we have from other people for this file.
+    #[serde(default)]
+    pub comments: usize,
     /// `ed2k://` link.
     pub link: String,
     /// True when it is already in the queue or shared.
@@ -377,6 +392,90 @@ pub struct DownloadInfo {
     /// `ed2k://` link.
     #[serde(default)]
     pub link: String,
+    /// Our rating, 0 if none (not persisted here: see `comments.json`).
+    #[serde(default, skip_deserializing)]
+    pub my_rating: u8,
+    /// Other people's comments and ratings known (not persisted).
+    #[serde(default, skip_deserializing)]
+    pub comments: usize,
+}
+
+/// A finished download, kept after it leaves the transfer list.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    /// File hash.
+    pub hash: FileHash,
+    /// Name it was saved under in incoming.
+    pub name: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Unix time it was added.
+    pub added_at: u64,
+    /// Unix time it finished.
+    pub completed_at: u64,
+    /// `ed2k://` link.
+    pub link: String,
+    /// Our rating, 0 if none (computed).
+    #[serde(default, skip_deserializing)]
+    pub my_rating: u8,
+    /// Other people's comments known (computed).
+    #[serde(default, skip_deserializing)]
+    pub comments: usize,
+}
+
+/// Our rating and comment of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileNote {
+    /// 0 not rated, 1 fake or corrupt, 2 poor, 3 fair, 4 good, 5 excellent.
+    pub rating: u8,
+    /// Comment, at most 50 characters.
+    pub comment: String,
+}
+
+/// Where someone else's note came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteOrigin {
+    /// A source we downloaded from sent it.
+    Peer,
+    /// A Kad notes search found it.
+    Kad,
+}
+
+/// Someone else's rating and comment (untrusted text).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNote {
+    /// Where it came from.
+    pub origin: NoteOrigin,
+    /// The sender's nickname, or "Kad".
+    pub from: String,
+    /// File name as they have it.
+    pub name: String,
+    /// 0 not rated … 5 excellent.
+    pub rating: u8,
+    /// Comment.
+    pub comment: String,
+    /// Unix time it arrived.
+    pub at: u64,
+}
+
+/// Comments and ratings of one file.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileComments {
+    /// File hash.
+    pub hash: FileHash,
+    /// Ours, if any.
+    pub mine: Option<FileNote>,
+    /// Other people's.
+    pub others: Vec<RemoteNote>,
+    /// Their average rating, if any of them rated it.
+    pub average: Option<f32>,
+    /// A Kad notes search for it is running.
+    pub searching: bool,
 }
 
 /// A file we share.
@@ -397,6 +496,10 @@ pub struct SharedFileInfo {
     pub uploaded: u64,
     /// Upload requests for this file since rustmule started.
     pub requests: u64,
+    /// Our rating, 0 if none.
+    pub my_rating: u8,
+    /// Other people's comments known.
+    pub comments: usize,
 }
 
 /// Body for adding a download.
@@ -512,6 +615,13 @@ pub enum Event {
     KadChanged,
     /// Uploads or the upload queue changed.
     UploadsChanged,
+    /// The download history changed.
+    HistoryChanged,
+    /// Comments or ratings of a file changed.
+    CommentsChanged {
+        /// File hash.
+        hash: FileHash,
+    },
     /// Log line worth showing in the UI.
     #[serde(rename_all = "camelCase")]
     Log {

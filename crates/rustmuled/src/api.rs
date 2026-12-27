@@ -54,7 +54,12 @@ pub(crate) fn router(
         .route("/searches/{id}", get(get_search))
         .route("/searches/{id}/more", post(search_more))
         .route("/downloads", get(downloads).post(add_download))
+        .route("/downloads/clear-completed", post(clear_completed))
         .route("/downloads/{hash}", delete(remove_download))
+        .route("/history", get(history).delete(clear_history))
+        .route("/history/remove", post(remove_history))
+        .route("/comments/{hash}", get(comments).put(set_comment))
+        .route("/comments/{hash}/search", post(search_comments))
         .route("/downloads/{hash}/pause", post(pause_download))
         .route("/downloads/{hash}/resume", post(resume_download))
         .route("/shared", get(shared))
@@ -284,6 +289,88 @@ async fn add_download(
 ) -> ApiResult<(StatusCode, Json<DownloadInfo>)> {
     let d = e.add_download(req)?;
     Ok((StatusCode::CREATED, Json(d)))
+}
+
+async fn clear_completed(State(e): State<Engine>) -> Json<serde_json::Value> {
+    Json(json!({ "removed": e.clear_completed() }))
+}
+
+async fn history(State(e): State<Engine>) -> Json<Vec<rustmule_core::model::HistoryEntry>> {
+    Json(e.history())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hashes {
+    hashes: Vec<String>,
+}
+
+async fn remove_history(
+    State(e): State<Engine>,
+    Json(body): Json<Hashes>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if body.hashes.len() > 10_000 {
+        return Err(ApiError(EngineError::InvalidInput(
+            "demasiados elementos".into(),
+        )));
+    }
+    let hashes = body
+        .hashes
+        .iter()
+        .map(|h| parse_hash(h))
+        .collect::<ApiResult<Vec<FileHash>>>()?;
+    Ok(Json(json!({ "removed": e.remove_history(&hashes) })))
+}
+
+async fn clear_history(State(e): State<Engine>) -> Json<serde_json::Value> {
+    Json(json!({ "removed": e.clear_history() }))
+}
+
+async fn comments(
+    State(e): State<Engine>,
+    Path(hash): Path<String>,
+) -> ApiResult<Json<rustmule_core::model::FileComments>> {
+    Ok(Json(e.comments(parse_hash(&hash)?)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentBody {
+    rating: u8,
+    #[serde(default)]
+    comment: String,
+}
+
+async fn set_comment(
+    State(e): State<Engine>,
+    Path(hash): Path<String>,
+    Json(body): Json<CommentBody>,
+) -> ApiResult<Json<rustmule_core::model::FileComments>> {
+    if body.comment.len() > 1024 {
+        return Err(ApiError(EngineError::InvalidInput(
+            "el comentario es demasiado largo".into(),
+        )));
+    }
+    Ok(Json(e.set_comment(
+        parse_hash(&hash)?,
+        body.rating,
+        &body.comment,
+    )?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizeBody {
+    size: u64,
+}
+
+async fn search_comments(
+    State(e): State<Engine>,
+    Path(hash): Path<String>,
+    Json(body): Json<SizeBody>,
+) -> ApiResult<StatusCode> {
+    e.search_comments(parse_hash(&hash)?, body.size)?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn remove_download(

@@ -164,6 +164,8 @@ pub(crate) struct Peer {
     /// TCP port for a callback; 0 if it cannot be called back.
     pub(crate) port: u16,
     pub(crate) crypt: u8,
+    /// Takes our rating and comment of the file (`OP_FILEDESC`).
+    pub(crate) accepts_comments: bool,
 }
 
 impl Peer {
@@ -180,6 +182,7 @@ impl Peer {
             ip,
             port: if reachable { hello.port } else { 0 },
             crypt: hello.crypt,
+            accepts_comments: hello.accepts_comments,
         }
     }
 
@@ -699,6 +702,12 @@ impl Conn {
             PeerMessage::FileNameRequest(h) => match self.lookup(&h) {
                 Some(f) => {
                     Self::send(conn, peer::filename_answer(&h, &f.name)).await?;
+                    // Like eMule: our rating and comment right after the name.
+                    if self.peer.accepts_comments
+                        && let Some(note) = self.engine.my_note(&h)
+                    {
+                        Self::send(conn, peer::file_desc(note.rating, &note.comment)).await?;
+                    }
                     self.selected = Some(f);
                 }
                 None => Self::send(conn, peer::file_not_found(&h)).await?,
@@ -928,6 +937,7 @@ mod tests {
             ip: Ipv4Addr::new(10, 0, 0, n),
             port,
             crypt: crypt_flags::SUPPORTED,
+            accepts_comments: true,
         }
     }
 

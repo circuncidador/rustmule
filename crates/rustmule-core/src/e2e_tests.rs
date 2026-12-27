@@ -800,6 +800,29 @@ async fn kad_node(
                 b.extend_from_slice(&contacts_bytes(target, n));
                 kad::packet(op::RES, &b)
             }
+            op::SEARCH_NOTES_REQ => {
+                let target = kad::KadId::from_wire(body[..16].try_into().unwrap());
+                let mut b = id.to_wire().to_vec();
+                b.extend_from_slice(&target.to_wire());
+                let mut answers = BytesMut::new();
+                let mut count = 0u16;
+                if target == file {
+                    answers.put_slice(&kad::KadId(0xC0FFEE).to_wire());
+                    answers.put_u8(3);
+                    Tag::id(ft::FILENAME, TagValue::Str("otro nombre.pdf".into()))
+                        .encode(&mut answers);
+                    Tag::id(kad::tag_id::FILE_RATING, TagValue::U8(5)).encode(&mut answers);
+                    Tag::id(
+                        kad::tag_id::DESCRIPTION,
+                        TagValue::Str("perfecto, gracias".into()),
+                    )
+                    .encode(&mut answers);
+                    count = 1;
+                }
+                b.extend_from_slice(&count.to_le_bytes());
+                b.extend_from_slice(&answers);
+                kad::packet(op::SEARCH_RES, &b)
+            }
             op::SEARCH_KEY_REQ | op::SEARCH_SOURCE_REQ => {
                 let target = kad::KadId::from_wire(body[..16].try_into().unwrap());
                 let mut b = id.to_wire().to_vec();
@@ -842,7 +865,7 @@ async fn kad_node(
                 b.extend_from_slice(&answers);
                 kad::packet(op::SEARCH_RES, &b)
             }
-            op::PUBLISH_SOURCE_REQ | op::PUBLISH_KEY_REQ => {
+            op::PUBLISH_SOURCE_REQ | op::PUBLISH_KEY_REQ | op::PUBLISH_NOTES_REQ => {
                 log.lock().unwrap().published.push((opcode, body.to_vec()));
                 let mut b = body[..16].to_vec();
                 b.push(10); // load
@@ -1063,6 +1086,10 @@ async fn rustmule_uploads_to_rustmule_obfuscated() {
     )
     .await;
     assert_eq!(sharer.shared()[0].hash, digest.file);
+    // The sharer rates it like eMule users do with fakes.
+    sharer
+        .set_comment(digest.file, 1, "no es lo que dice: es un fake")
+        .unwrap();
 
     // The downloader learns about the sharer from a fake server.
     let server_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1127,6 +1154,35 @@ async fn rustmule_uploads_to_rustmule_obfuscated() {
 
     let got = std::fs::read(dir.join("downloader/incoming/libro compartido.epub")).unwrap();
     assert!(got == content, "uploaded file matches byte for byte");
+
+    // The sharer's comment reached the downloader.
+    let c = downloader.comments(digest.file);
+    assert_eq!(c.others.len(), 1);
+    assert_eq!(c.others[0].origin, crate::model::NoteOrigin::Peer);
+    assert_eq!(c.others[0].rating, 1);
+    assert_eq!(c.others[0].comment, "no es lo que dice: es un fake");
+    assert_eq!(c.others[0].from, "rustmule");
+    assert_eq!(downloader.downloads()[0].comments, 1);
+
+    // History: recorded when it finished, and kept after clearing the list.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while downloader.history().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the finished download is in the history");
+    assert_eq!(downloader.history()[0].hash, digest.file);
+    assert_eq!(downloader.clear_completed(), 1);
+    assert!(downloader.downloads().is_empty());
+    assert!(
+        dir.join("downloader/incoming/libro compartido.epub")
+            .exists(),
+        "clearing does not touch the file"
+    );
+    assert_eq!(downloader.history().len(), 1);
+    assert_eq!(downloader.remove_history(&[digest.file]), 1);
+    assert!(downloader.history().is_empty());
     let up = sharer.uploads_view();
     assert!(up.total_uploaded >= content.len() as u64);
     let f = &sharer.shared()[0];
@@ -1227,6 +1283,7 @@ async fn kad_publishes_shared_files_when_reachable() {
     engine
         .import_nodes_dat(&kad::write_nodes_dat(&contacts))
         .unwrap();
+    engine.set_comment(digest.file, 4, "buen manual").unwrap();
 
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -1251,42 +1308,98 @@ async fn kad_publishes_shared_files_when_reachable() {
     .await
     .expect("the shared file is published as a source and under its keyword");
 
-    let l = log.lock().unwrap();
-    assert_eq!(l.plain_datagrams, 0, "every datagram was obfuscated");
-    assert!(
-        !l.requests.contains(&kad::op::HELLO_REQ),
-        "still never says hello"
-    );
-    let (_, src) = l
-        .published
-        .iter()
-        .find(|(op, _)| *op == kad::op::PUBLISH_SOURCE_REQ)
-        .unwrap();
-    // Source ID: our user hash (the key a downloader obfuscates with).
-    assert_eq!(
-        KadId::from_wire(src[16..32].try_into().unwrap()),
-        KadId::from_hash(engine.user_hash().0)
-    );
-    let mut p = &src[32..];
-    let n = p[0];
-    p = &p[1..];
-    let tags: Vec<Tag> = (0..n).map(|_| Tag::decode(&mut p).unwrap()).collect();
-    let get = |id| tags.iter().find(|t| t.is(id)).and_then(Tag::as_u64);
-    assert_eq!(get(tag_id::SOURCE_TYPE), Some(1), "a reachable source");
-    assert_eq!(get(tag_id::SOURCE_PORT), Some(45678), "the forwarded port");
-    assert_eq!(get(tag_id::ENCRYPTION), Some(0x07), "encryption required");
-    assert_eq!(get(ft::FILESIZE), Some(content.len() as u64));
-    let (_, key) = l
-        .published
-        .iter()
-        .find(|(op, b)| {
-            *op == kad::op::PUBLISH_KEY_REQ
-                && KadId::from_wire(b[..16].try_into().unwrap()) == keyword
+    {
+        let l = log.lock().unwrap();
+        assert_eq!(l.plain_datagrams, 0, "every datagram was obfuscated");
+        assert!(
+            !l.requests.contains(&kad::op::HELLO_REQ),
+            "still never says hello"
+        );
+        let (_, src) = l
+            .published
+            .iter()
+            .find(|(op, _)| *op == kad::op::PUBLISH_SOURCE_REQ)
+            .unwrap();
+        // Source ID: our user hash (the key a downloader obfuscates with).
+        assert_eq!(
+            KadId::from_wire(src[16..32].try_into().unwrap()),
+            KadId::from_hash(engine.user_hash().0)
+        );
+        let mut p = &src[32..];
+        let n = p[0];
+        p = &p[1..];
+        let tags: Vec<Tag> = (0..n).map(|_| Tag::decode(&mut p).unwrap()).collect();
+        let get = |id| tags.iter().find(|t| t.is(id)).and_then(Tag::as_u64);
+        assert_eq!(get(tag_id::SOURCE_TYPE), Some(1), "a reachable source");
+        assert_eq!(get(tag_id::SOURCE_PORT), Some(45678), "the forwarded port");
+        assert_eq!(get(tag_id::ENCRYPTION), Some(0x07), "encryption required");
+        assert_eq!(get(ft::FILESIZE), Some(content.len() as u64));
+        let (_, key) = l
+            .published
+            .iter()
+            .find(|(op, b)| {
+                *op == kad::op::PUBLISH_KEY_REQ
+                    && KadId::from_wire(b[..16].try_into().unwrap()) == keyword
+            })
+            .unwrap();
+        assert_eq!(u16::from_le_bytes([key[16], key[17]]), 1, "one file");
+        assert_eq!(KadId::from_wire(key[18..34].try_into().unwrap()), file);
+    }
+
+    // Our rating and comment are published as notes…
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let found = log.lock().unwrap().published.iter().any(|(op, b)| {
+                *op == kad::op::PUBLISH_NOTES_REQ
+                    && KadId::from_wire(b[..16].try_into().unwrap()) == file
+            });
+            if found {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("our note is published in Kad");
+    {
+        let l = log.lock().unwrap();
+        let (_, notes) = l
+            .published
+            .iter()
+            .find(|(op, _)| *op == kad::op::PUBLISH_NOTES_REQ)
+            .unwrap();
+        let mut p = &notes[32..];
+        let n = p[0];
+        p = &p[1..];
+        let tags: Vec<Tag> = (0..n).map(|_| Tag::decode(&mut p).unwrap()).collect();
+        let note = kad::note_result(&kad::SearchAnswer {
+            answer: KadId(1),
+            tags,
         })
         .unwrap();
-    assert_eq!(u16::from_le_bytes([key[16], key[17]]), 1, "one file");
-    assert_eq!(KadId::from_wire(key[18..34].try_into().unwrap()), file);
-    drop(l);
+        assert_eq!((note.rating, note.comment.as_str()), (4, "buen manual"));
+    }
+
+    // …and other people's are found on request.
+    engine
+        .search_comments(digest.file, content.len() as u64)
+        .unwrap();
+    let c = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let c = engine.comments(digest.file);
+            if !c.others.is_empty() {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a Kad note is found");
+    assert_eq!(c.others[0].origin, crate::model::NoteOrigin::Kad);
+    assert_eq!(c.others[0].rating, 5);
+    assert_eq!(c.others[0].comment, "perfecto, gracias");
+    assert_eq!(c.mine.as_ref().map(|m| m.rating), Some(4));
+    assert_eq!(c.average, Some(5.0));
 
     // Sharing off: nothing more is published.
     engine
