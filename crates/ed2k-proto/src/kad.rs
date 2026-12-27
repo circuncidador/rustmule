@@ -115,8 +115,8 @@ impl KadId {
     #[must_use]
     pub fn from_wire(b: [u8; 16]) -> Self {
         let mut v: u128 = 0;
-        for chunk in b.chunks_exact(4) {
-            let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for chunk in b.as_chunks::<4>().0 {
+            let word = u32::from_le_bytes(*chunk);
             v = (v << 32) | u128::from(word);
         }
         Self(v)
@@ -126,7 +126,7 @@ impl KadId {
     #[must_use]
     pub fn to_wire(self) -> [u8; 16] {
         let mut out = [0u8; 16];
-        for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+        for (i, chunk) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let shift = 96 - 32 * i;
             let word = u32::try_from((self.0 >> shift) & 0xFFFF_FFFF).unwrap_or(0);
             chunk.copy_from_slice(&word.to_le_bytes());
@@ -713,8 +713,10 @@ pub fn verify_key(secret: u32, ip: Ipv4Addr) -> u32 {
     md5.update(ip.octets());
     let d: [u8; 16] = md5.finalize().into();
     let folded = d
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .fold(0, |a, b| a ^ b);
     folded % 0xFFFF_FFFE + 1
 }
