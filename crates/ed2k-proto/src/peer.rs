@@ -1,7 +1,8 @@
 //! Client ⇄ client messages: handshake and both sides of the transfer
 //! protocol (asking for files and serving them).
 //!
-//! Privacy choices baked into what we announce in our `Hello`:
+//! Privacy choices baked into what we announce in our `Hello` (we do
+//! accept file comments and ratings, like eMule):
 //! - no extended file requests, so we never tell a peer which parts of a file
 //!   we already hold;
 //! - "no view shared files", so peers do not even try to list our shares;
@@ -80,6 +81,28 @@ pub mod op {
     pub const SENDING_PART_I64: u8 = 0xA2;
     /// eMule: ask for parts, 64-bit offsets.
     pub const REQUEST_PARTS_I64: u8 = 0xA3;
+    /// eMule: the sender's rating and comment of the requested file.
+    pub const FILE_DESC: u8 = 0x61;
+}
+
+/// Longest file comment eMule sends or shows (`MAXFILECOMMENTLEN`).
+pub const MAX_COMMENT_CHARS: usize = 50;
+/// Highest rating: 1 fake/corrupt, 2 poor, 3 fair, 4 good, 5 excellent.
+pub const MAX_RATING: u8 = 5;
+
+/// Cleans a comment from the network or the user: no control characters,
+/// trimmed, at most [`MAX_COMMENT_CHARS`].
+#[must_use]
+pub fn clean_comment(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_COMMENT_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
 /// Hello tag identifiers beyond the basic ones.
@@ -118,6 +141,8 @@ pub struct HelloInfo {
     pub crypt: u8,
     /// Supports files above 4 GiB.
     pub large_files: bool,
+    /// Accepts file comments (`OP_FILEDESC`).
+    pub accepts_comments: bool,
 }
 
 impl HelloInfo {
@@ -139,6 +164,7 @@ impl HelloInfo {
             server,
             crypt,
             large_files: true,
+            accepts_comments: true,
         }
     }
 
@@ -172,6 +198,11 @@ impl HelloInfo {
             .find(|t| t.is(ct::NAME))
             .and_then(|t| t.as_str())
             .map(|s| s.chars().take(64).collect());
+        let misc1 = tags
+            .iter()
+            .find(|t| t.is(hello_tag::MISC_OPTIONS1))
+            .and_then(Tag::as_u64)
+            .unwrap_or(0);
         let misc2 = tags
             .iter()
             .find(|t| t.is(hello_tag::MISC_OPTIONS2))
@@ -189,6 +220,7 @@ impl HelloInfo {
             server: SocketAddrV4::new(ip.to_le_bytes().into(), sport),
             crypt,
             large_files,
+            accepts_comments: (misc1 >> 4) & 0x0F >= 1,
         })
     }
 
@@ -197,9 +229,10 @@ impl HelloInfo {
         b.put_u32_le(self.client_id.0);
         b.put_u16_le(self.port);
 
-        // Misc options 1: unicode(28)=1, everything else we do not offer = 0,
-        // "no view shared files"(2) = 1.
-        let misc1: u32 = (1 << 28) | (1 << 2);
+        // Misc options 1: unicode(28)=1, accept comments version(4..7)=1,
+        // "no view shared files"(2) = 1, everything else we do not offer = 0.
+        let comments = u32::from(self.accepts_comments);
+        let misc1: u32 = (1 << 28) | (comments << 4) | (1 << 2);
         // Misc options 2: large files(4) and the crypt bits(7..9).
         let misc2: u32 = (1 << 4) | (u32::from(self.crypt & 0x07) << 7);
         tag::encode_list(
@@ -382,6 +415,22 @@ pub fn queue_ranking(rank: u16) -> RawPacket {
     }
 }
 
+/// `FILEDESC` (eMule): our rating (0–5) and comment of the file the peer
+/// asked for.
+#[must_use]
+pub fn file_desc(rating: u8, comment: &str) -> RawPacket {
+    let comment = clean_comment(comment);
+    let mut b = BytesMut::with_capacity(5 + comment.len());
+    b.put_u8(rating.min(MAX_RATING));
+    b.put_u32_le(u32::try_from(comment.len()).unwrap_or(0));
+    b.put_slice(comment.as_bytes());
+    RawPacket {
+        protocol: Protocol::Emule,
+        opcode: op::FILE_DESC,
+        payload: b.freeze(),
+    }
+}
+
 /// `OUTOFPARTREQS`: the slot is over; the peer goes back to the queue.
 #[must_use]
 pub fn out_of_part_reqs() -> RawPacket {
@@ -498,6 +547,14 @@ pub enum PeerMessage {
     },
     /// Peer is done downloading a file from us.
     EndOfDownload,
+    /// The source's rating and comment of the file we asked for
+    /// (untrusted text, already cleaned).
+    FileDesc {
+        /// 0 not rated, 1 fake … 5 excellent.
+        rating: u8,
+        /// Comment.
+        comment: String,
+    },
     /// Anything else.
     Other {
         /// Protocol byte.
@@ -591,6 +648,16 @@ impl PeerMessage {
                 Self::HashSetRequest(FileHash(p.read_array16("file hash")?))
             }
             (Protocol::Edonkey, op::END_OF_DOWNLOAD) => Self::EndOfDownload,
+            (Protocol::Emule, op::FILE_DESC) => {
+                let rating = p.read_u8("comment rating")?;
+                let len = usize::try_from(p.read_u32("comment length")?).unwrap_or(usize::MAX);
+                // eMule reads it safely when shorter than announced.
+                let text = &p[..len.min(p.len()).min(4096)];
+                Self::FileDesc {
+                    rating: if rating > MAX_RATING { 0 } else { rating },
+                    comment: clean_comment(&String::from_utf8_lossy(text)),
+                }
+            }
             (Protocol::Edonkey, op::START_UPLOAD_REQ) => {
                 // Hash is optional in old clients.
                 let hash = p
@@ -673,7 +740,47 @@ mod tests {
             server: "1.2.3.4:4661".parse().unwrap(),
             crypt,
             large_files: true,
+            accepts_comments: true,
         }
+    }
+
+    #[test]
+    fn comments_round_trip_and_are_cleaned() {
+        let pkt = file_desc(
+            1,
+            "  ¡Es un fake!\n\tno lo bajes, es un virus de verdad, cuidado con él, de verdad  ",
+        );
+        let PeerMessage::FileDesc { rating, comment } = PeerMessage::from_packet(&pkt).unwrap()
+        else {
+            panic!("not a comment")
+        };
+        assert_eq!(rating, 1);
+        assert!(!comment.contains('\n') && comment.chars().count() <= MAX_COMMENT_CHARS);
+        assert!(comment.starts_with("¡Es un fake!"));
+        // Out-of-range rating and a length longer than the payload.
+        let mut b = BytesMut::new();
+        b.put_u8(9);
+        b.put_u32_le(1000);
+        b.put_slice(b"hola");
+        let pkt = RawPacket {
+            protocol: Protocol::Emule,
+            opcode: op::FILE_DESC,
+            payload: b.freeze(),
+        };
+        assert_eq!(
+            PeerMessage::from_packet(&pkt).unwrap(),
+            PeerMessage::FileDesc {
+                rating: 0,
+                comment: "hola".into()
+            }
+        );
+        let mut i = info(0);
+        i.accepts_comments = false;
+        assert!(
+            !HelloInfo::decode_hello(&i.to_hello().payload)
+                .unwrap()
+                .accepts_comments
+        );
     }
 
     #[test]

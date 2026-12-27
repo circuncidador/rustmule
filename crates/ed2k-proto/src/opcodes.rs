@@ -204,6 +204,8 @@ pub mod ft {
     pub const MEDIA_BITRATE: u8 = 0xD4;
     /// Media codec.
     pub const MEDIA_CODEC: u8 = 0xD5;
+    /// User rating: 1 (fake) to 5 (excellent).
+    pub const FILERATING: u8 = 0xF7;
 }
 
 /// `server.met` tag identifiers.
