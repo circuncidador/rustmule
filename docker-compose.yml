@@ -63,7 +63,7 @@ services:
     environment:
       # Servers added on first start (host:port, comma-separated).
       RUSTMULE_SERVERS: ${RUSTMULE_SERVERS:-}
-      # Nick, auto-connect, shared folders, limits… are set from the
+      # Nick, auto-connect, shared folders, upload limits… are set from the
       # Configuración page. Any RUSTMULE_* variable set here locks that
       # setting in the UI.
       #
@@ -72,7 +72,6 @@ services:
       RUSTMULE_REQUIRE_INTERFACE: tun0
       RUSTMULE_PORT_FILE: /gluetun-state/forwarded_port
       RUSTMULE_ROTATE_USERHASH: "true"
-      RUSTMULE_ANNOUNCE_SHARED: "false"
       RUST_LOG: info
     volumes:
       # One volume for temp + incoming so finished files are moved, not copied.
