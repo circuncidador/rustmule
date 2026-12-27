@@ -33,10 +33,20 @@ async fn main() -> anyhow::Result<()> {
     // the UI log window works whatever RUST_LOG says.
     let audit = audit::Audit::new(&config.data_dir);
     let audit_filter = audit.clone();
+    // On a desktop the console is the window the user looks at: only
+    // problems there, so the welcome text stays visible. The full log is in
+    // the web interface (Registro) when the audit log is on.
+    let console_level = if desktop { "warn" } else { "info" };
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        ))
+        .with(
+            tracing_subscriber::fmt::layer()
+                // The classic Windows console shows escape codes as junk.
+                .with_ansi(!cfg!(windows))
+                .with_filter(
+                    EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| EnvFilter::new(console_level)),
+                ),
+        )
         .with(
             audit
                 .layer()
@@ -66,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
     if desktop && desktop::listens_beyond_this_computer(api_addr) && api_token.is_none() {
         anyhow::bail!(
             "para abrir rustmule a otros dispositivos hace falta una contraseña \
-             (RUSTMULE_API_TOKEN); usa «rustmule para el móvil»"
+             (RUSTMULE_API_TOKEN); abre «rustmule para el movil»"
         );
     }
 

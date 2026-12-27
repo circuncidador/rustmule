@@ -191,7 +191,7 @@ public class MainActivity extends Activity {
                 new AlertDialog.Builder(this)
                         .setTitle("No se puede conectar")
                         .setMessage("No responde " + base + ".\n\nComprueba que en el ordenador está abierto "
-                                + "«rustmule para el móvil» y que el móvil está en la misma wifi.")
+                                + "«rustmule para el movil» y que el móvil está en la misma wifi.")
                         .setPositiveButton("Reintentar", (d, w) -> {
                             loading("Conectando con " + base + "…");
                             waitForRemote();
