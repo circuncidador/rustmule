@@ -2,6 +2,7 @@
 
 mod api;
 mod audit;
+mod desktop;
 mod fetch;
 
 use std::net::SocketAddr;
@@ -20,7 +21,13 @@ async fn main() -> anyhow::Result<()> {
         return hash_files(&args[1..]);
     }
 
-    let config = Config::from_env();
+    let desktop = desktop::enabled();
+    let mut config = Config::from_env();
+    if desktop {
+        desktop::apply(&mut config, &desktop::base_dir());
+        // Engine::start expects the data folder to exist.
+        let _ = std::fs::create_dir_all(&config.data_dir);
+    }
 
     // Console output follows RUST_LOG; the audit layer has its own filter so
     // the UI log window works whatever RUST_LOG says.
@@ -36,13 +43,32 @@ async fn main() -> anyhow::Result<()> {
                 .with_filter(filter_fn(move |meta| audit_filter.wants(meta))),
         )
         .init();
-    let api_addr: SocketAddr = std::env::var("RUSTMULE_API_ADDR")
-        .unwrap_or_else(|_| "0.0.0.0:8080".to_owned())
-        .parse()
-        .context("RUSTMULE_API_ADDR must be an address like 0.0.0.0:8080")?;
+    let api_addr: SocketAddr = match std::env::var("RUSTMULE_API_ADDR") {
+        Ok(v) if !v.trim().is_empty() => v
+            .trim()
+            .parse()
+            .context("RUSTMULE_API_ADDR must be an address like 0.0.0.0:8080")?,
+        _ if desktop => desktop::default_api_addr(),
+        _ => SocketAddr::from(([0, 0, 0, 0], 8080)),
+    };
     let cors_origin = std::env::var("RUSTMULE_CORS_ORIGIN").ok();
-    // Only the Android app sets it; see api::ApiToken.
-    let api_token = std::env::var("RUSTMULE_API_TOKEN").ok();
+    // The Android app sets a random one; on a desktop, the "for the phone"
+    // launcher asks the user for it. See api::ApiToken.
+    let api_token = std::env::var("RUSTMULE_API_TOKEN")
+        .ok()
+        .filter(|t| !t.trim().is_empty());
+    // The web interface, when the daemon serves it itself (desktop, no nginx).
+    let web_dir = match std::env::var("RUSTMULE_WEB_DIR") {
+        Ok(v) if !v.trim().is_empty() => Some(std::path::PathBuf::from(v)),
+        _ if desktop => desktop::default_web_dir(&desktop::base_dir()),
+        _ => None,
+    };
+    if desktop && desktop::listens_beyond_this_computer(api_addr) && api_token.is_none() {
+        anyhow::bail!(
+            "para abrir rustmule a otros dispositivos hace falta una contraseña \
+             (RUSTMULE_API_TOKEN); usa «rustmule para el móvil»"
+        );
+    }
 
     tracing::info!(?config, %api_addr, "starting rustmule");
     check_writable(&config.data_dir);
@@ -53,11 +79,33 @@ async fn main() -> anyhow::Result<()> {
     let current = engine.settings().values;
     audit.configure(current.audit_log, current.audit_verbose);
 
-    let app = api::router(engine.clone(), audit, cors_origin.as_deref(), api_token)?;
+    let token_set = api_token.is_some();
+    let app = api::router(
+        engine.clone(),
+        audit,
+        cors_origin.as_deref(),
+        api_token.clone(),
+        web_dir.as_deref(),
+    )?;
     let listener = tokio::net::TcpListener::bind(api_addr)
         .await
         .with_context(|| format!("cannot bind API to {api_addr}"))?;
-    tracing::info!(%api_addr, "API listening");
+    tracing::info!(%api_addr, web = ?web_dir, "API listening");
+    if desktop {
+        println!("{}", desktop::banner(api_addr, token_set));
+        if web_dir.is_some() {
+            // The token goes in the address so this browser does not ask for
+            // it; the page stores it and removes it from the address bar.
+            let mut url = format!("http://127.0.0.1:{}/", api_addr.port());
+            if let Some(t) = &api_token {
+                url.push_str("?token=");
+                url.push_str(&percent_encode(t));
+            }
+            desktop::open_browser(&url);
+        } else {
+            tracing::warn!("no web folder next to the program: only the API is available");
+        }
+    }
 
     axum::serve(
         listener,
@@ -70,6 +118,19 @@ async fn main() -> anyhow::Result<()> {
     engine.shutdown();
     tracing::info!("bye");
     Ok(())
+}
+
+/// Percent-encodes everything but unreserved characters.
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 fn hash_files(paths: &[String]) -> anyhow::Result<()> {

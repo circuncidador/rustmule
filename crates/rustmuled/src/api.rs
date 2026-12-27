@@ -37,6 +37,7 @@ pub(crate) fn router(
     audit: Audit,
     cors_origin: Option<&str>,
     api_token: Option<String>,
+    web_dir: Option<&std::path::Path>,
 ) -> anyhow::Result<Router> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -78,11 +79,22 @@ pub(crate) fn router(
         .with_state(engine);
 
     let token = ApiToken(api_token.filter(|t| !t.is_empty()).map(Into::into));
-    let mut app = Router::new()
-        .nest("/api", api)
+    // The token guards the API only: the page itself has to load to ask for it.
+    let api = api
         .layer(middleware::from_fn(local_only))
-        .layer(Extension(token))
-        .layer(TraceLayer::new_for_http());
+        .layer(Extension(token));
+    let mut app = Router::new().nest("/api", api);
+    if let Some(dir) = web_dir {
+        let index = dir.join("index.html");
+        let web = tower_http::services::ServeDir::new(dir)
+            .fallback(tower_http::services::ServeFile::new(index));
+        app = app.fallback_service(
+            Router::new()
+                .fallback_service(web)
+                .layer(middleware::from_fn(local_peers_only)),
+        );
+    }
+    let mut app = app.layer(TraceLayer::new_for_http());
 
     if let Some(origin) = cors_origin {
         let cors = CorsLayer::new()
@@ -149,6 +161,19 @@ async fn local_only(
     next.run(req).await
 }
 
+/// The web interface's files: no secrets in them, but still not for the
+/// public internet.
+async fn local_peers_only(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !is_local(peer.ip()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
+
 /// Optional secret every API request must carry (`RUSTMULE_API_TOKEN`).
 /// Unset in Docker. The Android app sets a random one on every start, since
 /// any other app on the phone can reach 127.0.0.1.
@@ -156,7 +181,9 @@ async fn local_only(
 struct ApiToken(Option<std::sync::Arc<str>>);
 
 /// `Authorization: Bearer <token>`, or `?token=<token>` where a header cannot
-/// be set (WebSocket, download links).
+/// be set (WebSocket, download links). Both may be percent-encoded, since a
+/// password chosen by a person can have spaces or accents that a header
+/// cannot carry.
 fn request_has_token(req: &Request, expected: &str) -> bool {
     let header = req
         .headers()
@@ -170,7 +197,33 @@ fn request_has_token(req: &Request, expected: &str) -> bool {
     header
         .into_iter()
         .chain(query)
-        .any(|given| same(given.as_bytes(), expected.as_bytes()))
+        .any(|given| same(&percent_decode(given), expected.as_bytes()))
+}
+
+/// `%XX` to bytes; anything malformed is kept as it is.
+fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        };
+        if b[i] == b'%'
+            && let (Some(&h), Some(&l)) = (b.get(i + 1), b.get(i + 2))
+            && let (Some(h), Some(l)) = (hex(h), hex(l))
+        {
+            out.push(h * 16 + l);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Compares without leaking where the first difference is.
@@ -665,5 +718,22 @@ mod tests {
             t
         ));
         assert!(!request_has_token(&req("/api/status", Some("a1b2c3d4")), t));
+
+        // A person's password: spaces and accents arrive percent-encoded.
+        let p = "mi clave ñ";
+        assert!(request_has_token(
+            &req("/api/ws?token=mi%20clave%20%C3%B1", None),
+            p
+        ));
+        assert!(request_has_token(
+            &req("/api/status", Some("Bearer mi%20clave%20%C3%B1")),
+            p
+        ));
+        assert!(!request_has_token(
+            &req("/api/ws?token=mi%20clave", None),
+            p
+        ));
+        assert_eq!(percent_decode("100%"), b"100%");
+        assert_eq!(percent_decode("%zz%41"), b"%zzA");
     }
 }
