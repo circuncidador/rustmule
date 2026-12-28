@@ -329,6 +329,8 @@ interface AndroidBridge {
   downloadsDir?(): string
   /** The app's own settings (connection, downloads folder). */
   openAppSettings?(): void
+  /** Paints the phone's status and gesture bars ("#rrggbb"). */
+  setSystemBarsColor?(hex: string): void
   /** Opens a finished download, by its name in the folder, with another app. */
   openFile?(name: string): void
 }
