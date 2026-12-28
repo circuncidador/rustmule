@@ -228,6 +228,24 @@ impl Storage {
         Err(io::Error::other("no free file name in incoming"))
     }
 
+    /// Opens a finished file in incoming for reading. Only a plain file
+    /// directly in incoming: no subfolders, nothing outside it, no links.
+    pub(crate) fn open_completed(&self, name: &str) -> io::Result<std::fs::File> {
+        if safe_file_name(name).as_deref() != Some(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a plain file name",
+            ));
+        }
+        if !self.incoming.symlink_metadata(name)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "not a regular file",
+            ));
+        }
+        Ok(self.incoming.open(name)?.into_std())
+    }
+
     fn copy_into_incoming(&self, hash: &FileHash, name: &str) -> io::Result<()> {
         let mut src = self.temp.open(part_name(hash))?;
         let mut opts = private_file();
@@ -323,6 +341,39 @@ mod tests {
         Storage::write_at(&mut f, 0, b"abc").unwrap();
         drop(f);
         assert_eq!(st.finalize(&hash, "../evil.txt").unwrap(), "_evil (1).txt");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_completed_reads_only_plain_files_in_incoming() {
+        use std::io::Read;
+        let root = temp_root("completed");
+        let st = Storage::open(&root.join("temp"), &root.join("incoming")).unwrap();
+        std::fs::write(root.join("incoming").join("vídeo & 100%.mkv"), b"film").unwrap();
+        std::fs::write(root.join("secret.txt"), b"secret").unwrap();
+        std::fs::create_dir_all(root.join("incoming").join("dir")).unwrap();
+
+        let mut s = String::new();
+        st.open_completed("vídeo & 100%.mkv")
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
+        assert_eq!(s, "film");
+        for bad in ["../secret.txt", "dir", "dir/x", "", "missing.mkv"] {
+            assert!(st.open_completed(bad).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                root.join("secret.txt"),
+                root.join("incoming").join("link.txt"),
+            )
+            .unwrap();
+            assert!(
+                st.open_completed("link.txt").is_err(),
+                "must not follow links"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

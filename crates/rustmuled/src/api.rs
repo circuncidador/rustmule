@@ -38,6 +38,7 @@ pub(crate) fn router(
     cors_origin: Option<&str>,
     api_token: Option<String>,
     web_dir: Option<&std::path::Path>,
+    desktop: bool,
 ) -> anyhow::Result<Router> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -64,6 +65,10 @@ pub(crate) fn router(
         .route("/comments/{hash}", get(comments).put(set_comment))
         .route("/comments/{hash}/search", post(search_comments))
         .route("/downloads/{hash}/pause", post(pause_download))
+        .route("/client", get(crate::files::client))
+        .route("/files/{hash}", get(crate::files::get_file))
+        .route("/files/{hash}/open", post(crate::files::open_file))
+        .route("/files/{hash}/reveal", post(crate::files::reveal_file))
         .route("/downloads/{hash}/resume", post(resume_download))
         .route("/shared", get(shared))
         .route("/shared/rescan", post(rescan_shared))
@@ -77,6 +82,7 @@ pub(crate) fn router(
         .route("/ws", get(ws))
         .layer(DefaultBodyLimit::max(SERVER_MET_LIMIT))
         .layer(Extension(audit))
+        .layer(Extension(crate::files::Desktop(desktop)))
         .with_state(engine);
 
     let token = ApiToken(api_token.filter(|t| !t.is_empty()).map(Into::into));
@@ -234,7 +240,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 // -- errors ----------------------------------------------------------------
 
-struct ApiError(EngineError);
+pub(crate) struct ApiError(pub(crate) EngineError);
 
 impl From<EngineError> for ApiError {
     fn from(e: EngineError) -> Self {
@@ -258,9 +264,9 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
-fn parse_hash(s: &str) -> ApiResult<FileHash> {
+pub(crate) fn parse_hash(s: &str) -> ApiResult<FileHash> {
     s.parse()
         .map_err(|e: ed2k_proto::Error| ApiError(EngineError::InvalidInput(e.to_string())))
 }

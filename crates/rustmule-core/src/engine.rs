@@ -75,6 +75,17 @@ struct Inner {
     notes: notes::Notes,
 }
 
+/// A finished file, open for reading (see [`Engine::completed_file`]).
+#[derive(Debug)]
+pub struct CompletedFile {
+    /// Its name in the downloads folder.
+    pub name: String,
+    /// Its full path, to hand to the operating system (open, show in folder).
+    pub path: std::path::PathBuf,
+    /// The open file.
+    pub file: std::fs::File,
+}
+
 struct ConnHandle {
     cmd_tx: mpsc::Sender<ClientToServer>,
     cancel: CancellationToken,
@@ -1382,6 +1393,40 @@ impl Engine {
             h.comments = self.inner.notes.remote_count(&h.hash);
         }
         list
+    }
+
+    /// A finished file still in incoming: a completed download, or one in the
+    /// history. Opened through the incoming capability, so neither a crafted
+    /// name nor a link swapped in afterwards can lead outside it.
+    pub fn completed_file(&self, hash: &FileHash) -> Result<CompletedFile> {
+        let name = {
+            let st = self.state();
+            st.downloads
+                .iter()
+                .find(|d| d.hash == *hash && d.state == DownloadState::Complete)
+                .and_then(|d| d.file_name.clone())
+                .or_else(|| {
+                    st.history
+                        .iter()
+                        .find(|h| h.hash == *hash)
+                        .map(|h| h.name.clone())
+                })
+        }
+        .ok_or_else(|| EngineError::NotFound("completed file".into()))?;
+        let file = self
+            .inner
+            .downloads
+            .storage
+            .open_completed(&name)
+            .map_err(|e| match e.kind() {
+                // Gone, or a name that is not a plain file in incoming.
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput => {
+                    EngineError::NotFound("file in the downloads folder".into())
+                }
+                _ => EngineError::Io(e),
+            })?;
+        let path = self.config().incoming_dir.join(&name);
+        Ok(CompletedFile { name, path, file })
     }
 
     /// Removes entries from the history (the files are not touched). Returns
