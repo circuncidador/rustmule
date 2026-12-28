@@ -74,6 +74,23 @@ async fn main() -> anyhow::Result<()> {
         _ if desktop => desktop::default_web_dir(&desktop::base_dir()),
         _ => None,
     };
+    // A browser handed us an ed2k:// link. If rustmule is already open, it
+    // gets the link through its web (which knows the password) and we are
+    // done; if not, we start and open the web with it.
+    let link = if desktop {
+        desktop::link_argument()
+    } else {
+        None
+    };
+    if let Some(l) = &link
+        && desktop::already_running(api_addr.port())
+    {
+        desktop::open_browser(&desktop::web_url(api_addr.port(), None, Some(l)));
+        return Ok(());
+    }
+    if desktop {
+        desktop::refresh_link_handler();
+    }
     if desktop && desktop::listens_beyond_this_computer(api_addr) && api_token.is_none() {
         anyhow::bail!(
             "para abrir rustmule a otros dispositivos hace falta una contraseña \
@@ -108,11 +125,7 @@ async fn main() -> anyhow::Result<()> {
         if web_dir.is_some() {
             // The token goes in the address so this browser does not ask for
             // it; the page stores it and removes it from the address bar.
-            let mut url = format!("http://127.0.0.1:{}/", api_addr.port());
-            if let Some(t) = &api_token {
-                url.push_str("?token=");
-                url.push_str(&percent_encode(t));
-            }
+            let url = desktop::web_url(api_addr.port(), api_token.as_deref(), link.as_deref());
             desktop::open_browser(&url);
         } else {
             tracing::warn!("no web folder next to the program: only the API is available");
@@ -130,19 +143,6 @@ async fn main() -> anyhow::Result<()> {
     engine.shutdown();
     tracing::info!("bye");
     Ok(())
-}
-
-/// Percent-encodes everything but unreserved characters.
-fn percent_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
 }
 
 fn hash_files(paths: &[String]) -> anyhow::Result<()> {

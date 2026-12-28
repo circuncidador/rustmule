@@ -70,6 +70,7 @@ pub(crate) fn router(
         .route("/files/{hash}/open", post(crate::files::open_file))
         .route("/files/{hash}/reveal", post(crate::files::reveal_file))
         .route("/folder/open", post(crate::files::open_folder))
+        .route("/link-handler", post(crate::files::set_link_handler))
         .route("/downloads/{hash}/resume", post(resume_download))
         .route("/shared", get(shared))
         .route("/shared/rescan", post(rescan_shared))
