@@ -44,8 +44,19 @@ impl FromStr for Ed2kLink {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
         let rest = s
-            .strip_prefix("ed2k://|")
-            .or_else(|| s.strip_prefix("ED2K://|"))
+            .get(..7)
+            .filter(|p| p.eq_ignore_ascii_case("ed2k://"))
+            .map(|_| &s[7..])
+            .ok_or_else(|| Error::invalid("ed2k link", "must start with ed2k://|"))?;
+        // A browser handing the link to rustmule may have encoded the
+        // separators (`ed2k://%7Cfile%7C…`). No field can contain a `|`.
+        let rest = if rest.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("%7C")) {
+            rest.replace("%7C", "|").replace("%7c", "|")
+        } else {
+            rest.to_owned()
+        };
+        let rest = rest
+            .strip_prefix('|')
             .ok_or_else(|| Error::invalid("ed2k link", "must start with ed2k://|"))?;
         let parts: Vec<&str> = rest.split('|').collect();
         match parts.as_slice() {
@@ -147,6 +158,31 @@ mod tests {
                 .parse::<Ed2kLink>()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn link_with_encoded_separators_from_a_browser() {
+        let plain: Ed2kLink =
+            "ed2k://|file|Pel%C3%ADcula.mkv|1234|31D6CFE0D16AE931B73C59D7E0C089C0|/"
+                .parse()
+                .unwrap();
+        for given in [
+            "ed2k://%7Cfile%7CPel%C3%ADcula.mkv%7C1234%7C31D6CFE0D16AE931B73C59D7E0C089C0%7C/",
+            "ED2K://%7cfile%7cPel%C3%ADcula.mkv%7c1234%7c31D6CFE0D16AE931B73C59D7E0C089C0%7c/",
+            "Ed2k://|file|Pel%C3%ADcula.mkv|1234|31D6CFE0D16AE931B73C59D7E0C089C0|/",
+        ] {
+            assert_eq!(given.parse::<Ed2kLink>().unwrap(), plain, "{given}");
+        }
+        let Ed2kLink::File { name, .. } = plain else {
+            unreachable!()
+        };
+        assert_eq!(name, "Película.mkv");
+        assert!(
+            "ed2k:/|file|a|1|31D6CFE0D16AE931B73C59D7E0C089C0|/"
+                .parse::<Ed2kLink>()
+                .is_err()
+        );
+        assert!("ed2k://file|a".parse::<Ed2kLink>().is_err());
     }
 
     #[test]
