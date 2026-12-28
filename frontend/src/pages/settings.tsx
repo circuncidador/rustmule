@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FolderPlus, Lock, RotateCcw, Save, Trash2, TriangleAlert } from 'lucide-react'
+import { FolderOpen, FolderPlus, Lock, RotateCcw, Save, Smartphone, Trash2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { PageHeader } from '@/components/page'
@@ -13,7 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { api, type ObfuscationMode, type SettingKey, type Settings, type SettingsView } from '@/lib/api'
+import { androidApp, api, type ObfuscationMode, type SettingKey, type Settings, type SettingsView } from '@/lib/api'
+import { useFileOpener } from '@/lib/open-file'
 import { toastError } from '@/lib/mutations'
 import { cn } from '@/lib/utils'
 
@@ -38,6 +39,43 @@ function changedFields(draft: Settings, saved: Settings): Partial<Settings> {
     }
   }
   return out
+}
+
+/** Where finished downloads are, and how to get to them from here. */
+function DownloadsFolderCard({ incomingDir }: { incomingDir: string }) {
+  const opener = useFileOpener()
+  const onPhone = androidApp?.downloadsDir?.()
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Carpeta de descargas</CardTitle>
+        <CardDescription>
+          Donde quedan los archivos terminados. Ábrelos con doble clic en Transferencias o en Histórico.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {onPhone ? (
+          <>
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <Smartphone className="text-muted-foreground size-4 shrink-0" /> {onPhone}
+            </div>
+            <Button variant="outline" onClick={() => androidApp?.openAppSettings?.()}>
+              <FolderOpen /> Cambiar carpeta
+            </Button>
+          </>
+        ) : (
+          <>
+            <code className="text-xs break-all">{incomingDir}</code>
+            {opener.canOpenFolder ? (
+              <Button variant="outline" onClick={() => void opener.openFolder()}>
+                <FolderOpen /> Abrir carpeta
+              </Button>
+            ) : null}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 function SettingsForm({ view }: { view: SettingsView }) {
@@ -85,8 +123,9 @@ function SettingsForm({ view }: { view: SettingsView }) {
   const addDir = () => {
     const d = newDir.trim()
     if (!d) return
-    if (!d.startsWith('/')) {
-      toast.error('Usa una ruta absoluta dentro del contenedor, por ejemplo /shared/musica')
+    // Absolute: /shared/musica (Docker, Linux) or C:\Música (Windows).
+    if (!d.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(d) && !d.startsWith('\\\\')) {
+      toast.error('Usa una ruta completa, por ejemplo /shared/musica o C:\\Música')
       return
     }
     if (!draft.sharedDirs.includes(d)) set('sharedDirs', [...draft.sharedDirs, d])
@@ -97,7 +136,7 @@ function SettingsForm({ view }: { view: SettingsView }) {
     <div className="space-y-6 p-4 pb-24 md:p-6 md:pb-24">
       <PageHeader
         title="Configuración"
-        description="Ajustes habituales. Los marcados con candado los fija docker-compose.yml y no se pueden cambiar desde aquí."
+        description="Ajustes habituales. Los marcados con candado los fija la instalación (por ejemplo, docker-compose.yml) y no se pueden cambiar desde aquí."
       />
 
       <Card>
@@ -129,6 +168,8 @@ function SettingsForm({ view }: { view: SettingsView }) {
           />
         </CardContent>
       </Card>
+
+      <DownloadsFolderCard incomingDir={fixed.incomingDir} />
 
       <Card>
         <CardHeader>

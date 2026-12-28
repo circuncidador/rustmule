@@ -1,9 +1,24 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowDownUp, BrushCleaning, Copy, MoreHorizontal, Pause, Play, Trash2, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowDownUp,
+  BrushCleaning,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { toast } from 'sonner'
 
 import { CommentButton, CommentsDialog, type CommentTarget } from '@/components/comments'
+import { ProgramWarning } from '@/components/open-file'
+import { onRowDoubleClick, useFileOpener, type FileOpener } from '@/lib/open-file'
 import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
 import { forEach, useSelection, type Selection } from '@/lib/selection'
 
@@ -76,6 +91,7 @@ export function TransfersPage() {
   const downloads = useQuery({ queryKey: ['downloads'], queryFn: api.downloads })
   const list = downloads.data ?? []
   const sel = useSelection(list, byHash)
+  const opener = useFileOpener()
   const [commentsFor, setCommentsFor] = useState<CommentTarget | null>(null)
   const completed = list.filter((d) => d.state === 'complete').length
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ['downloads'] })
@@ -176,7 +192,7 @@ export function TransfersPage() {
             </TableHeader>
             <TableBody>
               {list.map((d) => (
-                <DownloadRow key={d.hash} d={d} sel={sel} onComments={() => setCommentsFor(d)} />
+                <DownloadRow key={d.hash} d={d} sel={sel} opener={opener} onComments={() => setCommentsFor(d)} />
               ))}
             </TableBody>
           </Table>
@@ -184,6 +200,7 @@ export function TransfersPage() {
         )}
       </Card>
       <CommentsDialog file={commentsFor} editable onClose={() => setCommentsFor(null)} />
+      <ProgramWarning opener={opener} />
 
       <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         <span className="flex items-center gap-1.5">
@@ -204,15 +221,32 @@ export function TransfersPage() {
   )
 }
 
-function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; onComments: () => void }) {
+function DownloadRow({
+  d,
+  sel,
+  opener,
+  onComments,
+}: {
+  d: DownloadInfo
+  sel: Selection
+  opener: FileOpener
+  onComments: () => void
+}) {
   const pause = useMutation({ mutationFn: () => api.pauseDownload(d.hash), onError: toastError })
   const resume = useMutation({ mutationFn: () => api.resumeDownload(d.hash), onError: toastError })
   const remove = useMutation({ mutationFn: () => api.removeDownload(d.hash), onError: toastError })
   const pct = d.size > 0 ? (d.transferred / d.size) * 100 : 0
   const st = STATE_LABEL[d.state]
+  const file = d.state === 'complete' && d.fileName ? { hash: d.hash, name: d.fileName } : null
+  const openLabel = opener.target === 'here' ? 'Abrir' : 'Descargar a este dispositivo'
 
   return (
-    <TableRow data-state={sel.isSelected(d.hash) ? 'selected' : undefined}>
+    <TableRow
+      data-state={sel.isSelected(d.hash) ? 'selected' : undefined}
+      className={file ? 'cursor-pointer' : undefined}
+      title={file ? `Doble clic: ${openLabel.toLowerCase()}` : undefined}
+      onDoubleClick={file ? onRowDoubleClick(() => opener.open(file)) : undefined}
+    >
       <TableCell className="pl-4">
         <Checkbox checked={sel.isSelected(d.hash)} onChange={() => sel.toggle(d.hash)} label={`Seleccionar ${d.name}`} />
       </TableCell>
@@ -275,6 +309,11 @@ function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; 
       </TableCell>
       <TableCell className="pr-2 sm:pr-4">
         <div className="flex justify-end gap-0.5 sm:gap-1">
+          {file ? (
+            <Button size="icon-sm" variant="ghost" onClick={() => opener.open(file)} aria-label={openLabel} title={openLabel}>
+              {opener.target === 'here' ? <ExternalLink /> : <Download />}
+            </Button>
+          ) : null}
           <CommentButton count={d.comments} myRating={d.myRating} onClick={onComments} />
           {d.state === 'paused' ? (
             <Button size="icon-sm" variant="ghost" onClick={() => resume.mutate()} aria-label="Reanudar">
@@ -292,6 +331,16 @@ function DownloadRow({ d, sel, onComments }: { d: DownloadInfo; sel: Selection; 
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {file ? (
+                <DropdownMenuItem onClick={() => opener.open(file)}>
+                  {opener.target === 'here' ? <ExternalLink /> : <Download />} {openLabel}
+                </DropdownMenuItem>
+              ) : null}
+              {file && opener.canReveal ? (
+                <DropdownMenuItem onClick={() => void opener.reveal(file)}>
+                  <FolderOpen /> Mostrar en la carpeta
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem onClick={() => copyText(d.link)}>
                 <Copy /> Copiar enlace ed2k
               </DropdownMenuItem>

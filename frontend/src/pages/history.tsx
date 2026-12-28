@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, History, Trash2 } from 'lucide-react'
+import { Copy, Download, ExternalLink, FolderOpen, History, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { CommentButton, CommentsDialog, RatingBadge, type CommentTarget } from '@/components/comments'
+import { ProgramWarning } from '@/components/open-file'
+import { onRowDoubleClick, useFileOpener } from '@/lib/open-file'
 import { EmptyState, PageHeader } from '@/components/page'
 import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
 import { useSelection } from '@/lib/selection'
@@ -37,6 +39,8 @@ export function HistoryPage() {
     return (history.data ?? []).filter((h) => !f || h.name.toLowerCase().includes(f))
   }, [history.data, filter])
   const sel = useSelection(list, byHash)
+  const opener = useFileOpener()
+  const openLabel = opener.target === 'here' ? 'Abrir' : 'Descargar a este dispositivo'
   const total = (history.data ?? []).reduce((s, h) => s + h.size, 0)
 
   const done = (r: { removed: number }) => {
@@ -101,7 +105,13 @@ export function HistoryPage() {
               </TableHeader>
               <TableBody>
                 {list.map((h) => (
-                  <TableRow key={h.hash} data-state={sel.isSelected(h.hash) ? 'selected' : undefined}>
+                  <TableRow
+                    key={h.hash}
+                    data-state={sel.isSelected(h.hash) ? 'selected' : undefined}
+                    className="cursor-pointer"
+                    title={`Doble clic: ${openLabel.toLowerCase()}`}
+                    onDoubleClick={onRowDoubleClick(() => opener.open(h))}
+                  >
                     <TableCell className="pl-4">
                       <Checkbox
                         checked={sel.isSelected(h.hash)}
@@ -127,6 +137,27 @@ export function HistoryPage() {
                     </TableCell>
                     <TableCell className="pr-4">
                       <div className="flex justify-end gap-1">
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          onClick={() => opener.open(h)}
+                          aria-label={openLabel}
+                          title={openLabel}
+                        >
+                          {opener.target === 'here' ? <ExternalLink /> : <Download />}
+                        </Button>
+                        {opener.canReveal ? (
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            className="hidden sm:inline-flex"
+                            onClick={() => void opener.reveal(h)}
+                            aria-label="Mostrar en la carpeta"
+                            title="Mostrar en la carpeta"
+                          >
+                            <FolderOpen />
+                          </Button>
+                        ) : null}
                         <CommentButton count={h.comments} myRating={h.myRating} onClick={() => setCommentsFor(h)} />
                         <Button size="icon-sm" variant="ghost" onClick={() => copyText(h.link)} aria-label="Copiar enlace ed2k">
                           <Copy />
@@ -152,6 +183,7 @@ export function HistoryPage() {
       </Card>
 
       <CommentsDialog file={commentsFor} editable onClose={() => setCommentsFor(null)} />
+      <ProgramWarning opener={opener} />
 
       <Dialog open={confirmClear} onOpenChange={setConfirmClear}>
         <DialogContent>
