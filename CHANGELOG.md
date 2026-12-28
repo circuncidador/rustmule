@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.0](https://github.com/circuncidador/rustmule/compare/v0.4.0...v0.5.0) (2026-12-28)
+
+
+### Novedades
+
+* abrir la carpeta de descargas desde la web en el escritorio ([84a1713](https://github.com/circuncidador/rustmule/commit/84a1713399f6c262df3a60809cb47223229bc0f4))
+* abrir las descargas con doble clic en Transferencias e Histórico ([a2eaeee](https://github.com/circuncidador/rustmule/commit/a2eaeee867c28dee4edb2d2da8c4f71d933be8d0))
+* carpeta de descargas configurable y abrir ficheros en Android ([8a31a78](https://github.com/circuncidador/rustmule/commit/8a31a78423839e45788130693d2d58105826427d))
+* servir y abrir los ficheros descargados ([7e01af0](https://github.com/circuncidador/rustmule/commit/7e01af0ea459ec0aaab8e00de28023e4f42f5873))
+
+
+### Correcciones
+
+* la app encaja entre la barra de estado y la de gestos ([c74d90c](https://github.com/circuncidador/rustmule/commit/c74d90cd81691e10397ff8c267b8af41ebe598f0))
+
+
+### Documentación
+
+* carpeta de descargas en Android y abrir ficheros con doble clic ([ea3eea1](https://github.com/circuncidador/rustmule/commit/ea3eea137c6802272a5f035e0a5a44f15e52b270))
+
 ## [0.4.0](https://github.com/circuncidador/rustmule/compare/v0.3.0...v0.4.0) (2026-12-27)
 
 
