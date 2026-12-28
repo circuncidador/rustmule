@@ -23,6 +23,10 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+# Registering rustmule.exe for ed2k:// links (this user only).
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
 # Android has no system certificate store a plain process can read.
 [target.'cfg(target_os = "android")'.dependencies]
 webpki-root-certs = "1"

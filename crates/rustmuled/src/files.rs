@@ -32,15 +32,50 @@ pub(crate) struct ClientView {
     /// Open it with this computer's programs: desktop mode, and the request
     /// comes from this same computer.
     open_here: bool,
+    /// Whether browsers send `ed2k://` links to this rustmule; absent where
+    /// it cannot register for them (only on Windows, from this computer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_handler: Option<bool>,
 }
 
 pub(crate) async fn client(
     Extension(Desktop(desktop)): Extension<Desktop>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> Json<ClientView> {
+    let here = open_here(desktop, peer);
+    let link_handler = if here {
+        tokio::task::spawn_blocking(crate::desktop::link_handler)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     Json(ClientView {
-        open_here: open_here(desktop, peer),
+        open_here: here,
+        link_handler,
     })
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LinkHandlerReq {
+    enabled: bool,
+}
+
+/// Makes browsers open `ed2k://` links with this rustmule (Windows).
+pub(crate) async fn set_link_handler(
+    Extension(Desktop(desktop)): Extension<Desktop>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(req): Json<LinkHandlerReq>,
+) -> ApiResult<StatusCode> {
+    if !open_here(desktop, peer) {
+        return Ok(StatusCode::FORBIDDEN);
+    }
+    tokio::task::spawn_blocking(move || crate::desktop::set_link_handler(req.enabled))
+        .await
+        .map_err(|_| ApiError(EngineError::InvalidInput("interrupted".into())))?
+        .map_err(|e| ApiError(EngineError::Io(e)))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn open_here(desktop: bool, peer: SocketAddr) -> bool {

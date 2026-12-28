@@ -124,6 +124,138 @@ pub(crate) fn open_browser(url: &str) {
     }
 }
 
+/// An `ed2k://` link among the program's arguments: what Windows passes when
+/// a browser hands rustmule a link (see [`set_link_handler`]).
+pub(crate) fn link_argument() -> Option<String> {
+    std::env::args().skip(1).find(|a| {
+        a.get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ed2k://"))
+    })
+}
+
+/// Whether a rustmule already answers on this computer at `port`.
+pub(crate) fn already_running(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        std::time::Duration::from_millis(500),
+    )
+    .is_ok()
+}
+
+/// The address that opens the web, adding `link` if there is one.
+pub(crate) fn web_url(port: u16, token: Option<&str>, link: Option<&str>) -> String {
+    let mut params = Vec::new();
+    if let Some(t) = token {
+        params.push(format!("token={}", percent_encode(t)));
+    }
+    if let Some(l) = link {
+        params.push(format!("ed2k={}", percent_encode(l)));
+    }
+    let mut url = format!("http://127.0.0.1:{port}/");
+    if !params.is_empty() {
+        url.push('?');
+        url.push_str(&params.join("&"));
+    }
+    url
+}
+
+/// Percent-encodes everything but unreserved characters.
+pub(crate) fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// Where Windows looks up the program for `ed2k://` links, for this user
+/// only (no administrator needed).
+#[cfg(windows)]
+const ED2K_KEY: &str = r"Software\Classes\ed2k";
+
+/// The command Windows runs for an `ed2k://` link.
+#[cfg(windows)]
+fn link_command() -> std::io::Result<String> {
+    let exe = std::env::current_exe()?;
+    Ok(format!("\"{}\" \"%1\"", exe.display()))
+}
+
+/// Whether `ed2k://` links open with this rustmule. `None` where rustmule
+/// cannot register for them (not Windows).
+pub(crate) fn link_handler() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+        let current = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(format!(r"{ED2K_KEY}\shell\open\command"))
+            .and_then(|k| k.get_value::<String, _>(""));
+        Some(
+            matches!((current, link_command()), (Ok(c), Ok(ours)) if c.eq_ignore_ascii_case(&ours)),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Makes `ed2k://` links open with this rustmule, or stops it. Stopping only
+/// removes the registration if it is ours (eMule's is left alone).
+pub(crate) fn set_link_handler(on: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if on {
+            let exe = std::env::current_exe()?;
+            let (key, _) = hkcu.create_subkey(ED2K_KEY)?;
+            key.set_value("", &"URL:ed2k Protocol")?;
+            key.set_value("URL Protocol", &"")?;
+            let (icon, _) = key.create_subkey("DefaultIcon")?;
+            icon.set_value("", &format!("\"{}\",0", exe.display()))?;
+            let (cmd, _) = key.create_subkey(r"shell\open\command")?;
+            cmd.set_value("", &link_command()?)?;
+        } else if link_handler() == Some(true) {
+            hkcu.delete_subkey_all(ED2K_KEY)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = on;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "solo en Windows",
+        ))
+    }
+}
+
+/// If links were registered for a rustmule.exe that has since moved (the
+/// folder was moved or a new version unzipped elsewhere), point them here.
+pub(crate) fn refresh_link_handler() {
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+        let current = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(format!(r"{ED2K_KEY}\shell\open\command"))
+            .and_then(|k| k.get_value::<String, _>(""));
+        if let Ok(c) = current
+            && c.to_ascii_lowercase().contains("rustmule.exe")
+            && link_handler() == Some(false)
+            && let Err(e) = set_link_handler(true)
+        {
+            tracing::warn!(error = %e, "could not update the ed2k link registration");
+        }
+    }
+}
+
 /// Opens a file with its default program, as a double click in the file
 /// manager would.
 pub(crate) fn open_path(path: &Path) -> std::io::Result<()> {
@@ -181,6 +313,17 @@ mod tests {
         std::fs::write(dir.join("web").join("index.html"), "<html>").unwrap();
         assert_eq!(default_web_dir(&dir), Some(dir.join("web")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_url_carries_token_and_link() {
+        assert_eq!(web_url(18080, None, None), "http://127.0.0.1:18080/");
+        let link = "ed2k://|file|Película & co.mkv|1000|0123456789ABCDEF0123456789ABCDEF|/";
+        let url = web_url(18080, Some("mi clave"), Some(link));
+        assert_eq!(
+            url,
+            "http://127.0.0.1:18080/?token=mi%20clave&ed2k=ed2k%3A%2F%2F%7Cfile%7CPel%C3%ADcula%20%26%20co.mkv%7C1000%7C0123456789ABCDEF0123456789ABCDEF%7C%2F"
+        );
     }
 
     #[test]
