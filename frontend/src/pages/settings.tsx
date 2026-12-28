@@ -78,6 +78,58 @@ function DownloadsFolderCard({ incomingDir }: { incomingDir: string }) {
   )
 }
 
+/** ed2k:// links clicked in the browser: Windows needs rustmule registered
+ *  for them; the Android app already is. Hidden elsewhere (Docker, a phone
+ *  using the computer's rustmule). */
+function LinksCard() {
+  const queryClient = useQueryClient()
+  const client = useQuery({ queryKey: ['client'], queryFn: api.client, staleTime: Infinity })
+  const set = useMutation({
+    mutationFn: (on: boolean) => api.setLinkHandler(on),
+    onSuccess: (_, on) => {
+      toast.success(on ? 'Los enlaces ed2k se abrirán con rustmule' : 'rustmule ya no abre los enlaces ed2k')
+      void queryClient.invalidateQueries({ queryKey: ['client'] })
+    },
+    onError: toastError,
+  })
+  const handler = client.data?.linkHandler
+  if (handler === undefined && !androidApp) return null
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Enlaces ed2k</CardTitle>
+        <CardDescription>
+          Pulsa un enlace <code className="text-xs">ed2k://</code> en cualquier página web y la descarga se añade a
+          rustmule.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {androidApp ? (
+          <p className="text-muted-foreground text-sm">
+            Ya está listo: al tocar un enlace ed2k, el navegador te ofrecerá abrirlo con rustmule.
+          </p>
+        ) : (
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-1">
+              <Label htmlFor="link-handler">Abrir los enlaces ed2k con rustmule</Label>
+              <p className="text-muted-foreground text-xs">
+                El navegador preguntará la primera vez si quieres abrir rustmule. Si usas eMule, los enlaces pasarán a
+                abrirse con rustmule en vez de con él.
+              </p>
+            </div>
+            <Switch
+              id="link-handler"
+              checked={!!handler}
+              disabled={set.isPending}
+              onCheckedChange={(v) => set.mutate(v)}
+            />
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function SettingsForm({ view }: { view: SettingsView }) {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<Settings>(view.values)
@@ -170,6 +222,7 @@ function SettingsForm({ view }: { view: SettingsView }) {
       </Card>
 
       <DownloadsFolderCard incomingDir={fixed.incomingDir} />
+      <LinksCard />
 
       <Card>
         <CardHeader>

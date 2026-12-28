@@ -1,4 +1,5 @@
 import { AppShell } from '@/components/app-shell'
+import { useLinkFromAddress } from '@/lib/links'
 import { usePage } from '@/lib/router'
 import { HistoryPage } from '@/pages/history'
 import { KadPage } from '@/pages/kad'
@@ -13,6 +14,7 @@ import { UploadsPage } from '@/pages/uploads'
 
 export default function App() {
   const [page, navigate] = usePage()
+  useLinkFromAddress()
 
   return (
     <AppShell page={page} onNavigate={navigate}>
