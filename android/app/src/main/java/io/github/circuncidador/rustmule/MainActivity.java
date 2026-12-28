@@ -4,14 +4,21 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Environment;
 import android.os.Looper;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -19,11 +26,19 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
 
+import java.io.File;
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Local mode: shows the same web UI as the Docker image, bundled in the APK,
@@ -43,9 +58,13 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     /** Base URL of the computer's rustmule, or null in local mode. */
     private String remote;
+    /** Files being saved from the computer (remote mode), opened when done. */
+    private final Set<Long> downloading = new HashSet<>();
+    private BroadcastReceiver downloadDone;
 
-    /** What the page reads to find the API (see frontend/src/lib/api.ts). */
-    public static class Bridge {
+    /** What the page reads to find the API, and the few things only the app
+     *  can do (see frontend/src/lib/api.ts). Only given to the bundled page. */
+    public class Bridge {
         @JavascriptInterface
         public String apiUrl() {
             return "http://127.0.0.1:" + RustmuleService.apiPort;
@@ -54,6 +73,25 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String token() {
             return RustmuleService.apiToken;
+        }
+
+        /** Where finished downloads are, as a person would say it. */
+        @JavascriptInterface
+        public String downloadsDir() {
+            File dir = RustmuleService.downloadsDir;
+            return dir == null ? "" : Folders.describe(dir);
+        }
+
+        /** The app's settings: connection and downloads folder. */
+        @JavascriptInterface
+        public void openAppSettings() {
+            main.post(() -> startActivity(new Intent(MainActivity.this, SetupActivity.class)));
+        }
+
+        /** Opens a finished download with the app that handles its type. */
+        @JavascriptInterface
+        public void openFile(String name) {
+            main.post(() -> openDownloaded(name));
         }
     }
 
@@ -104,6 +142,13 @@ public class MainActivity extends Activity {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             // Never for a remote page: the bridge hands out this phone's token.
             web.addJavascriptInterface(new Bridge(), "rustmuleAndroid");
+        } else {
+            // So the computer's web knows to ask for files as downloads, which
+            // a WebView can only hand to the download manager.
+            s.setUserAgentString(s.getUserAgentString() + " rustmule-app");
+            web.setDownloadListener((dlUrl, userAgent, disposition, mimetype, length) ->
+                    saveFromRemote(dlUrl, disposition, mimetype));
+            watchRemoteDownloads();
         }
 
         web.setWebViewClient(new WebViewClient() {
@@ -243,6 +288,139 @@ public class MainActivity extends Activity {
         }, "rustmule-wait").start();
     }
 
+    /** A file in the downloads folder, by its name there, with another app. */
+    private void openDownloaded(String name) {
+        File dir = RustmuleService.downloadsDir;
+        if (dir == null || name == null || name.isEmpty() || name.contains("/") || name.startsWith(".")) {
+            return;
+        }
+        File file = new File(dir, name);
+        try {
+            // Nothing outside the folder, whatever the name says.
+            if (!file.getCanonicalFile().getParentFile().equals(dir.getCanonicalFile()) || !file.isFile()) {
+                toast("Ese archivo ya no está en la carpeta de descargas");
+                return;
+            }
+        } catch (IOException e) {
+            return;
+        }
+        String mime = mimeOf(name);
+        if ("application/vnd.android.package-archive".equals(mime)) {
+            toast("Para instalar una APK, ábrela desde tu gestor de archivos");
+            return;
+        }
+        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", file);
+        view(uri, mime);
+    }
+
+    private void view(Uri uri, String mime) {
+        Intent i = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            // Android asks which app the first time, unless one is the default.
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            toast("No hay ninguna app para abrir este tipo de archivo");
+        }
+    }
+
+    private static String mimeOf(String name) {
+        int dot = name.lastIndexOf('.');
+        String ext = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return mime != null ? mime : "*/*";
+    }
+
+    /**
+     * Remote mode: a file of the computer's rustmule, saved to this phone's
+     * Download/rustmule with the system's download manager (which shows its
+     * progress) and opened when it finishes.
+     */
+    private void saveFromRemote(String url, String contentDisposition, String mime) {
+        Uri uri = Uri.parse(url);
+        if (remote == null || uri.getHost() == null || !uri.getHost().equals(Uri.parse(remote).getHost())) {
+            return;
+        }
+        String name = fileName(contentDisposition);
+        if (name == null) {
+            name = android.webkit.URLUtil.guessFileName(url, contentDisposition, mime);
+        }
+        DownloadManager dm = getSystemService(DownloadManager.class);
+        DownloadManager.Request r = new DownloadManager.Request(uri)
+                .setTitle(name)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+        String type = mimeOf(name);
+        if (!"*/*".equals(type)) {
+            r.setMimeType(type);
+        }
+        // Before Android 10 the public Download folder needs the storage
+        // permission; without it, the app's own folder.
+        boolean shared = Build.VERSION.SDK_INT >= 29 || Folders.hasStorageAccess(this);
+        if (shared) {
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "rustmule/" + name);
+        } else {
+            r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+        }
+        downloading.add(dm.enqueue(r));
+        toast(shared ? "Descargando «" + name + "» en Descargas › rustmule" : "Descargando «" + name + "»");
+    }
+
+    /** `filename*=UTF-8''…` (what rustmuled sends), without any folder. */
+    static String fileName(String contentDisposition) {
+        if (contentDisposition == null) {
+            return null;
+        }
+        int i = contentDisposition.indexOf("filename*=UTF-8''");
+        if (i < 0) {
+            return null;
+        }
+        String enc = contentDisposition.substring(i + "filename*=UTF-8''".length());
+        int end = enc.indexOf(';');
+        if (end >= 0) {
+            enc = enc.substring(0, end);
+        }
+        String name;
+        try {
+            // The String/String form: the Charset one needs Android 13.
+            name = URLDecoder.decode(enc.trim().replace("+", "%2B"), "UTF-8");
+        } catch (java.io.UnsupportedEncodingException | IllegalArgumentException e) {
+            return null;
+        }
+        name = name.replace('/', '_').replace('\\', '_');
+        return name.isEmpty() || name.startsWith(".") ? null : name;
+    }
+
+    private void watchRemoteDownloads() {
+        downloadDone = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                if (!downloading.remove(id)) {
+                    return;
+                }
+                DownloadManager dm = getSystemService(DownloadManager.class);
+                Uri uri = dm.getUriForDownloadedFile(id);
+                if (uri == null) {
+                    toast("No se pudo descargar el archivo");
+                    return;
+                }
+                String mime = dm.getMimeTypeForDownloadedFile(id);
+                view(uri, mime != null ? mime : "*/*");
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(downloadDone, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(downloadDone, filter);
+        }
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -276,6 +454,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (downloadDone != null) {
+            unregisterReceiver(downloadDone);
+        }
         if (web != null) {
             web.destroy();
         }
