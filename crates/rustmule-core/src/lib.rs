@@ -26,7 +26,7 @@ mod storage;
 mod upload;
 
 pub use config::{Config, ObfuscationMode};
-pub use engine::Engine;
+pub use engine::{CompletedFile, Engine};
 pub use error::{EngineError, Result};
 pub use netguard::{BanInfo, is_public_unicast};
 

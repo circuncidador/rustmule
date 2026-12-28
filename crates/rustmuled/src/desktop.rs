@@ -124,6 +124,50 @@ pub(crate) fn open_browser(url: &str) {
     }
 }
 
+/// Opens a file with its default program, as a double click in the file
+/// manager would.
+pub(crate) fn open_path(path: &Path) -> std::io::Result<()> {
+    // explorer.exe, not `cmd /C start`: cmd would interpret & ^ % in names
+    // that come from the network.
+    #[cfg(windows)]
+    let mut cmd = std::process::Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(path).spawn().map(drop)
+}
+
+/// Opens the file's folder with the file selected (where the system can).
+pub(crate) fn reveal_path(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer wants `/select,"C:\a b\c"` as one raw argument; Windows
+        // names cannot contain the quote.
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let dir = path.parent().unwrap_or(path);
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map(drop)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

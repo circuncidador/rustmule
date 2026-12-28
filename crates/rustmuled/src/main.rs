@@ -4,6 +4,7 @@ mod api;
 mod audit;
 mod desktop;
 mod fetch;
+mod files;
 
 use std::net::SocketAddr;
 
@@ -96,6 +97,7 @@ async fn main() -> anyhow::Result<()> {
         cors_origin.as_deref(),
         api_token.clone(),
         web_dir.as_deref(),
+        desktop,
     )?;
     let listener = tokio::net::TcpListener::bind(api_addr)
         .await
