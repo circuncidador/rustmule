@@ -383,9 +383,23 @@ necesita el Docker ni otro ordenador.
 - Sigue funcionando con la pantalla apagada mientras haya una notificación
   fija; **Salir** en esa notificación lo para. Gasta batería y datos: mejor con
   wifi y cargador.
-- Las descargas quedan en `Android/data/io.github.circuncidador.rustmule/files/incoming`
-  (accesible por USB o con un gestor de archivos). La configuración, en el
-  almacenamiento privado de la app.
+- **Carpeta de descargas**: por defecto `Download/rustmule`, donde la ven el
+  gestor de archivos, la galería y los reproductores. `rustmuled` escribe con
+  rutas normales (y se confina con cap-std), así que Android exige
+  **«Acceso a todos los archivos»** (`MANAGE_EXTERNAL_STORAGE`, Android 11+) o
+  el permiso de almacenamiento (8–10). La app lo pide solo si eliges una
+  carpeta así; sin él, usa la privada
+  (`Android/data/io.github.circuncidador.rustmule/files/incoming`). Se puede
+  elegir otra, de la memoria o de la tarjeta SD, con el selector del sistema
+  (**Ajustes de rustmule** o **Configuración → Carpeta de descargas**); al
+  cambiarla, el servicio reinicia `rustmuled`. Lo ya descargado se queda
+  donde estaba. Los temporales siempre van en el almacenamiento de la app, y
+  al terminar se copian si la carpeta está en otro disco.
+- **Abrir lo descargado**: doble toque en Transferencias o Histórico. La web
+  local se lo pide a la app por el puente y la app lo abre con la que toque
+  mediante un `FileProvider` (solo esa app recibe permiso para ese fichero).
+  Las APK no se instalan desde aquí.
+- La configuración, en el almacenamiento privado de la app.
 - La API solo escucha en el propio móvil y pide un token nuevo en cada
   arranque, para que ninguna otra app instalada pueda manejar rustmule.
 
@@ -401,9 +415,14 @@ Al abrirla por primera vez pregunta **¿Dónde está tu rustmule?**:
   navegador; la contraseña la pide la propia web. A esa página **no** se le
   da el puente JavaScript de la app, que lleva el token local.
 
-Se cambia manteniendo pulsado el icono de rustmule → **Cambiar conexión**, o
-desde el aviso que sale si el ordenador no responde. Como esa dirección la
+Se cambia manteniendo pulsado el icono de rustmule → **Ajustes de rustmule**,
+o desde el aviso que sale si el ordenador no responde. Como esa dirección la
 escribe el usuario, la app permite HTTP sin cifrar (`network_security_config`).
+
+En este modo, abrir un fichero lo **descarga al móvil**: la app se identifica
+(`rustmule-app` en el agente de usuario), la web pide el fichero como
+descarga y la app se lo pasa al gestor de descargas de Android, que lo guarda
+en `Download/rustmule` y la app lo abre al terminar.
 
 ### Después de instalarla
 
@@ -425,8 +444,8 @@ pone las carpetas, el puerto de la API y el token. Solo:
    subida** si te preocupan los datos.
 
 No hay opción de «solo wifi»: con datos móviles consume lo que descargue y
-suba. Desde Android 11 algunos gestores de archivos no muestran la carpeta
-`Android/data`; por USB se ve siempre.
+suba. Si dejas la carpeta privada, desde Android 11 muchos gestores de
+archivos no muestran `Android/data`; por USB se ve siempre.
 
 ### Compilación
 
@@ -679,6 +698,11 @@ de una red privada o de Tailscale.
 | POST | `/searches/{id}/more` | Siguiente página |
 | GET · POST | `/downloads` | Listar · añadir `{link}` o `{hash, name, size}` |
 | DELETE | `/downloads/{hash}` | Cancelar |
+| GET | `/files/{hash}` | Un fichero terminado (en descargas o en el histórico). Imágenes, audio, vídeo, texto plano y PDF se muestran en el navegador; el resto, `?download=1` o no, va como descarga. Siempre con `nosniff` y CSP `sandbox` (salvo PDF), porque lo eligió un desconocido y se sirve desde el origen de la web |
+| GET | `/client` | `{openHere}`: si quien pregunta puede abrir ficheros en este equipo (modo escritorio y desde el propio ordenador) |
+| POST | `/files/{hash}/open` | Abrirlo con el programa del sistema (solo si `openHere`; si no, 403) |
+| POST | `/files/{hash}/reveal` | Mostrarlo seleccionado en su carpeta (ídem) |
+| POST | `/folder/open` | Abrir la carpeta de descargas (ídem) |
 | POST | `/downloads/{hash}/pause` · `/resume` | Pausar · reanudar |
 | GET | `/shared` · POST `/shared/rescan` | Compartidos, con lo subido de cada uno |
 | GET | `/uploads` | Subidas en curso y cola de espera |

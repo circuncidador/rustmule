@@ -68,7 +68,9 @@ Funciona en Windows 10 y 11.
    > minimizarla). Si la cierras, rustmule se para.
 
 **¿Dónde están mis descargas?** En la carpeta **Descargas** que hay *dentro*
-de la carpeta **rustmule**.
+de la carpeta **rustmule**. Para abrir una, haz **doble clic** sobre ella en
+**Transferencias** o en **Histórico** (o pulsa **Configuración → Abrir
+carpeta**).
 
 **La próxima vez**, solo tienes que repetir el paso 3. Para tenerlo más a
 mano: clic derecho en **rustmule.exe** → **Mostrar más opciones** → **Enviar
@@ -88,17 +90,31 @@ superior).
 3. **Ábrela.** Te preguntará **¿Dónde está tu rustmule?**:
 
    - **Usar en este móvil**: rustmule entero funciona en el teléfono, sin
-     ordenador. Cuando te pida permiso para mostrar **notificaciones**, dile
-     que sí: esa notificación es la que lo mantiene funcionando con la
-     pantalla apagada. Para que el móvil no lo corte, ve a **Ajustes →
-     Aplicaciones → rustmule → Batería** y elige **Sin restricciones**.
-     Gasta batería y datos: mejor con wifi y enchufado.
+     ordenador. Te preguntará **dónde guardar las descargas**: elige
+     **Descargas › rustmule**. Android te llevará a una pantalla para activar
+     **Permitir acceso para gestionar todos los archivos**: actívalo y vuelve
+     atrás. Así encontrarás lo que bajes en la app **Archivos** (o **Mis
+     archivos**), en **Descargas › rustmule**, y lo verán la galería y el
+     reproductor de música.
+
+     Cuando te pida permiso para mostrar **notificaciones**, dile que sí: esa
+     notificación es la que lo mantiene funcionando con la pantalla apagada.
+     Para que el móvil no lo corte, ve a **Ajustes → Aplicaciones → rustmule →
+     Batería** y elige **Sin restricciones**. Gasta batería y datos: mejor
+     con wifi y enchufado.
    - **Conectar a mi ordenador**: el móvil hace de mando a distancia del
      rustmule de tu ordenador (lo que descargues se guarda en el ordenador).
      Mira [cómo hacerlo](#manejar-el-ordenador-desde-el-móvil).
 
-Puedes cambiar de modo cuando quieras: **mantén pulsado el icono** de
-rustmule y elige **Cambiar conexión**.
+Para cambiar de modo o de **carpeta de descargas** (también a la tarjeta SD):
+**mantén pulsado el icono** de rustmule y elige **Ajustes de rustmule**, o
+ve a **Configuración → Carpeta de descargas → Cambiar carpeta** dentro de la
+app.
+
+Para abrir algo que has bajado, tócalo **dos veces** en **Transferencias** o
+en **Histórico**, o pulsa su botón de abrir: se abre con la app que toque
+(vídeos, música, PDF…). Si usas el móvil como mando del ordenador, ese botón
+lo descarga al móvil (en **Descargas › rustmule**) y lo abre al terminar.
 
 Para cerrar rustmule en el móvil, baja la barra de notificaciones y pulsa
 **Salir** en la de rustmule.
@@ -134,6 +150,10 @@ momento:
    van apareciendo poco a poco.
 4. Pulsa **Descargar** en el que quieras. Lo verás avanzar en
    **Transferencias**.
+5. Cuando ponga **Completa**, haz **doble clic** sobre ella para abrirla.
+
+   > Si lo que has bajado es un **programa** (`.exe`, `.apk`…), rustmule te
+   > avisará antes de abrirlo: es la forma típica de colar un virus.
 
 Consejos:
 
