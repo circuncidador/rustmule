@@ -105,6 +105,8 @@ public class SetupActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(col);
+        SystemBars.fit(this, scroll);
+        SystemBars.color(this, scroll, 0xFFFFFFFF);
         setContentView(scroll);
         showFolder();
     }

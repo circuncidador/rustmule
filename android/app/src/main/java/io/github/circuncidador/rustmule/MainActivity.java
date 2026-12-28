@@ -26,6 +26,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
@@ -52,6 +53,8 @@ public class MainActivity extends Activity {
     private static final int PICK_FILE = 1;
 
     private WebView web;
+    /** Holds the WebView between the system bars, painted like the page. */
+    private FrameLayout root;
     /** Port of the rustmuled the page was loaded for. */
     private int loadedPort;
     private ValueCallback<Uri[]> pendingUpload;
@@ -86,6 +89,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openAppSettings() {
             main.post(() -> startActivity(new Intent(MainActivity.this, SetupActivity.class)));
+        }
+
+        /** The page's background ("#rrggbb"), for the system bars. */
+        @JavascriptInterface
+        public void setSystemBarsColor(String hex) {
+            Integer color = SystemBars.parse(hex);
+            if (color != null) {
+                main.post(() -> paintBars(color));
+            }
         }
 
         /** Opens a finished download with the app that handles its type. */
@@ -194,7 +206,21 @@ public class MainActivity extends Activity {
             }
         });
 
-        setContentView(web);
+        root = new FrameLayout(this);
+        root.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        SystemBars.fit(this, root);
+        paintBars(SystemBars.forSystemTheme(this));
+        setContentView(root);
+    }
+
+    private void paintBars(int color) {
+        if (root == null) {
+            return;
+        }
+        SystemBars.color(this, root, color);
+        // No white flash between pages in dark mode.
+        web.setBackgroundColor(color);
     }
 
     private void loading(String message) {
