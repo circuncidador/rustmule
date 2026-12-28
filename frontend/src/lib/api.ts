@@ -325,6 +325,12 @@ export type EngineEvent =
 interface AndroidBridge {
   apiUrl(): string
   token(): string
+  /** Where finished downloads are on the phone, in words. */
+  downloadsDir?(): string
+  /** The app's own settings (connection, downloads folder). */
+  openAppSettings?(): void
+  /** Opens a finished download, by its name in the folder, with another app. */
+  openFile?(name: string): void
 }
 declare global {
   interface Window {
@@ -332,6 +338,12 @@ declare global {
   }
 }
 const android = typeof window !== 'undefined' ? window.rustmuleAndroid : undefined
+/** The app's bridge, when this page runs inside the Android app (local mode). */
+export const androidApp = android
+/** The Android app showing a computer's rustmule (remote mode): it can only
+ *  save files through the system's download manager. */
+export const inAppRemote =
+  !android && typeof navigator !== 'undefined' && navigator.userAgent.includes('rustmule-app')
 
 const BASE = (android?.apiUrl() ?? (import.meta.env.VITE_API_URL as string | undefined))?.replace(/\/$/, '') ?? ''
 /** Per-start secret of the Android app, or the password typed in this
@@ -389,6 +401,11 @@ export const api = {
   importServerMet: (file: Blob) => request<{ added: number }>('POST', '/servers/import', file),
   importServerMetUrl: (url: string) => request<{ added: number }>('POST', '/servers/import/url', { url }),
 
+  client: () => request<{ openHere: boolean }>('GET', '/client'),
+  openFile: (hash: string) => request<void>('POST', `/files/${hash}/open`),
+  revealFile: (hash: string) => request<void>('POST', `/files/${hash}/reveal`),
+  openFolder: () => request<void>('POST', '/folder/open'),
+
   kad: () => request<KadStatus>('GET', '/kad'),
   importNodesDat: (file: Blob) => request<{ added: number }>('POST', '/kad/nodes', file),
   importNodesDatUrl: (url: string) => request<{ added: number }>('POST', '/kad/nodes/url', { url }),
@@ -430,6 +447,11 @@ export const api = {
 
   logs: (after = 0) => request<LogPage>('GET', `/logs?after=${after}`),
   logsDownloadUrl: () => withToken(`${BASE}/api/logs/download`),
+}
+
+/** A finished file, to show in the browser (or download, if `download`). */
+export function fileUrl(hash: string, download = false): string {
+  return withToken(`${BASE}/api/files/${hash}${download ? '?download=1' : ''}`)
 }
 
 /** Whether the API takes this password (or needs none): true, false, or
