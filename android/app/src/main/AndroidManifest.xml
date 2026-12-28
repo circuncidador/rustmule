@@ -39,6 +39,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- ed2k:// links tapped in the browser (or any app): the page
+                 adds the download. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ed2k" />
+            </intent-filter>
             <!-- Long press on the icon: «Ajustes de rustmule». -->
             <meta-data
                 android:name="android.app.shortcuts"
