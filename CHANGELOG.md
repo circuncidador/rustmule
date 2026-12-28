@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.6.0](https://github.com/circuncidador/rustmule/compare/v0.5.0...v0.6.0) (2026-12-28)
+
+
+### Novedades
+
+* añadir la descarga de un enlace ed2k que llega en la dirección ([a256a74](https://github.com/circuncidador/rustmule/commit/a256a741ccd96d84ee20b6b35794dfd14b41c802))
+* la app Android abre los enlaces ed2k ([2921fda](https://github.com/circuncidador/rustmule/commit/2921fda07f1ce6262f72319a9772e207e15db9f3))
+* rustmule.exe abre los enlaces ed2k del navegador ([8d2c321](https://github.com/circuncidador/rustmule/commit/8d2c32195092dfb65e71aa2004c7afccf0503c4a))
+
+
+### Correcciones
+
+* aceptar enlaces ed2k con los separadores codificados ([a7d076b](https://github.com/circuncidador/rustmule/commit/a7d076b7d8f0ce65aa6de54bcc89ace228156e52))
+
+
+### Documentación
+
+* abrir enlaces ed2k desde el navegador en Windows y en el móvil ([ad58a1c](https://github.com/circuncidador/rustmule/commit/ad58a1c79e876fa8a81be6f8ca581653b1e679c3))
+
 ## [0.5.0](https://github.com/circuncidador/rustmule/compare/v0.4.0...v0.5.0) (2026-12-28)
 
 
