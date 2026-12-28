@@ -25,7 +25,7 @@ tracing-subscriber.workspace = true
 
 # Registering rustmule.exe for ed2k:// links (this user only).
 [target.'cfg(windows)'.dependencies]
-winreg = "0.55"
+winreg = "0.56"
 
 # Android has no system certificate store a plain process can read.
 [target.'cfg(target_os = "android")'.dependencies]
