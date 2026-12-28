@@ -309,6 +309,11 @@ impl Engine {
     }
 
     /// A snapshot of the current configuration.
+    /// Folder finished downloads go to.
+    pub fn incoming_dir(&self) -> std::path::PathBuf {
+        self.config().incoming_dir
+    }
+
     pub(crate) fn config(&self) -> Config {
         self.inner
             .config

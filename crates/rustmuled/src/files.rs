@@ -157,6 +157,19 @@ pub(crate) async fn reveal_file(
     on_this_computer(&e, desktop, peer, &hash, Action::Reveal).await
 }
 
+/// Opens the downloads folder in the file manager.
+pub(crate) async fn open_folder(
+    State(e): State<Engine>,
+    Extension(Desktop(desktop)): Extension<Desktop>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> ApiResult<StatusCode> {
+    if !open_here(desktop, peer) {
+        return Ok(StatusCode::FORBIDDEN);
+    }
+    crate::desktop::open_path(&e.incoming_dir()).map_err(|err| ApiError(EngineError::Io(err)))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Clone, Copy)]
 enum Action {
     Open,
