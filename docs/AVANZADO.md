@@ -357,6 +357,23 @@ Lo mismo sirve con Docker: define `RUSTMULE_API_TOKEN` en el backend y publica
 el puerto del frontal en la red de casa (`"3000:8080"` en vez de
 `"127.0.0.1:3000:8080"`).
 
+### Enlaces ed2k desde el navegador
+
+**Configuración → Enlaces ed2k** registra `rustmule.exe` como programa de
+`ed2k://` en `HKCU\Software\Classes\ed2k` (solo para ese usuario, sin
+administrador; `POST /api/link-handler`). Windows lo arranca con el enlace:
+
+- Si ya hay un rustmule escuchando en `127.0.0.1:18080`, abre su web con
+  `?ed2k=<enlace>` y termina: la web, que conoce la contraseña, añade la
+  descarga.
+- Si no, arranca como siempre y abre la web con el enlace.
+
+Si el `.exe` cambia de carpeta, al arrancar se actualiza el registro.
+Desactivarlo solo borra la clave si apunta a rustmule. Si eMule estaba
+registrado para el mismo usuario, esa entrada se sustituye; si lo estaba para
+todo el equipo, vuelve a mandar al desactivarlo. Los separadores codificados
+(`ed2k://%7Cfile%7C…`) se aceptan.
+
 ### Compilación para Windows
 
 `.github/workflows/windows.yml` lo compila en `windows-latest` (con NASM para
@@ -402,6 +419,10 @@ necesita el Docker ni otro ordenador.
 - La configuración, en el almacenamiento privado de la app.
 - La API solo escucha en el propio móvil y pide un token nuevo en cada
   arranque, para que ninguna otra app instalada pueda manejar rustmule.
+
+La app se ofrece para los enlaces `ed2k:` (filtro `VIEW`/`BROWSABLE`): al
+tocar uno en el navegador, abre la web con `?ed2k=<enlace>` y la web lo añade,
+tanto en modo móvil como en modo mando.
 
 ### Usarla como mando de un rustmule en un ordenador
 
@@ -703,6 +724,7 @@ de una red privada o de Tailscale.
 | POST | `/files/{hash}/open` | Abrirlo con el programa del sistema (solo si `openHere`; si no, 403) |
 | POST | `/files/{hash}/reveal` | Mostrarlo seleccionado en su carpeta (ídem) |
 | POST | `/folder/open` | Abrir la carpeta de descargas (ídem) |
+| POST | `/link-handler` | `{enabled}`: registrar o quitar rustmule como programa de los enlaces `ed2k://` (Windows, desde el propio ordenador; `GET /client` da `linkHandler`) |
 | POST | `/downloads/{hash}/pause` · `/resume` | Pausar · reanudar |
 | GET | `/shared` · POST `/shared/rescan` | Compartidos, con lo subido de cada uno |
 | GET | `/uploads` | Subidas en curso y cola de espera |
