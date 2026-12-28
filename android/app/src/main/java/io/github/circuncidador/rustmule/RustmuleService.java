@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
  */
 public class RustmuleService extends Service {
     static final String ACTION_STOP = "io.github.circuncidador.rustmule.STOP";
+    /** Start rustmuled again (the downloads folder changed). */
+    static final String ACTION_RESTART = "io.github.circuncidador.rustmule.RESTART";
     private static final String TAG = "rustmule";
     private static final String CHANNEL = "rustmule";
     private static final int NOTIFICATION = 1;
@@ -39,9 +41,11 @@ public class RustmuleService extends Service {
 
     /** Set while rustmuled runs; read by MainActivity. */
     static volatile int apiPort;
+    /** Folder this run of rustmuled saves finished downloads in. */
+    static volatile java.io.File downloadsDir;
     static volatile String apiToken = "";
 
-    private Process process;
+    private volatile Process process;
     private volatile boolean stopping;
     private PowerManager.WakeLock wakeLock;
 
@@ -67,7 +71,9 @@ public class RustmuleService extends Service {
         } else {
             startForeground(NOTIFICATION, notification());
         }
-        if (process == null) {
+        if (intent != null && ACTION_RESTART.equals(intent.getAction()) && process != null) {
+            restart();
+        } else if (process == null) {
             try {
                 start();
             } catch (IOException e) {
@@ -80,13 +86,12 @@ public class RustmuleService extends Service {
 
     private void start() throws IOException {
         File bin = new File(getApplicationInfo().nativeLibraryDir, "librustmuled.so");
-        // Configuration in private storage; downloads where a file manager or
-        // a USB cable can reach them (Android/data/<app>/files). Temp and
-        // incoming on the same disk so finished files are moved, not copied.
+        // Configuration in private storage; temp files in the app's own
+        // folder; finished downloads where the user chose (Folders). Moving
+        // across disks falls back to a copy in rustmuled.
         File config = new File(getFilesDir(), "config");
-        File files = getExternalFilesDir(null) != null ? getExternalFilesDir(null) : getFilesDir();
-        File incoming = new File(files, "incoming");
-        File temp = new File(files, "temp");
+        File incoming = Folders.downloads(this);
+        File temp = Folders.temp(this);
         for (File d : new File[] {config, incoming, temp}) {
             //noinspection ResultOfMethodCallIgnored
             d.mkdirs();
@@ -114,6 +119,7 @@ public class RustmuleService extends Service {
         pb.redirectOutput(log);
 
         process = pb.start();
+        downloadsDir = incoming;
         apiPort = port;
         apiToken = token;
         acquireWakeLock();
@@ -122,7 +128,8 @@ public class RustmuleService extends Service {
         Thread watcher = new Thread(() -> {
             try {
                 int code = p.waitFor();
-                if (!stopping) {
+                // Not when we stopped it, nor an old one after a restart.
+                if (!stopping && process == p) {
                     Log.w(TAG, "rustmuled exited with code " + code);
                     stopSelf();
                 }
@@ -132,6 +139,47 @@ public class RustmuleService extends Service {
         }, "rustmuled-watcher");
         watcher.setDaemon(true);
         watcher.start();
+    }
+
+    /**
+     * Stops rustmuled, waits for it to save its state and free its ports, and
+     * starts it again with the current settings. MainActivity sees the new
+     * port and reloads the page.
+     */
+    private void restart() {
+        final Process old = process;
+        stopping = true;
+        apiPort = 0;
+        new Thread(() -> {
+            old.destroy();
+            try {
+                if (!old.waitFor(10, TimeUnit.SECONDS)) {
+                    old.destroyForcibly();
+                    old.waitFor();
+                }
+            } catch (InterruptedException e) {
+                old.destroyForcibly();
+            }
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (process != old) {
+                    return; // stopped meanwhile
+                }
+                stopping = false;
+                try {
+                    start();
+                } catch (IOException e) {
+                    Log.e(TAG, "cannot restart rustmuled", e);
+                    stopSelf();
+                }
+            });
+        }, "rustmuled-restart").start();
+    }
+
+    /** Asks the running service, if any, to start rustmuled again. */
+    static void restartIfRunning(Context c) {
+        if (apiPort != 0) {
+            c.startForegroundService(new Intent(c, RustmuleService.class).setAction(ACTION_RESTART));
+        }
     }
 
     @Override
@@ -167,9 +215,12 @@ public class RustmuleService extends Service {
 
     /** Keeps the CPU awake so transfers go on with the screen off. */
     private void acquireWakeLock() {
-        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustmule:transfers");
-        wakeLock.setReferenceCounted(false);
+        // One lock for the service's life, also across restarts.
+        if (wakeLock == null) {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustmule:transfers");
+            wakeLock.setReferenceCounted(false);
+        }
         wakeLock.acquire();
     }
 

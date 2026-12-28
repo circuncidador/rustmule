@@ -3,9 +3,9 @@
     <shortcut
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"
-        android:shortcutId="change_connection"
-        android:shortcutLongLabel="@string/change_connection"
-        android:shortcutShortLabel="@string/change_connection">
+        android:shortcutId="app_settings"
+        android:shortcutLongLabel="@string/app_settings"
+        android:shortcutShortLabel="@string/app_settings">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="io.github.circuncidador.rustmule.SetupActivity"

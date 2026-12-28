@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The downloads folder can be anywhere the user picked (internal storage or
+     an SD card), so the whole file system is a root. A file is only readable
+     by the app the user opens it with, through the URI granted for it. -->
+<paths>
+    <root-path name="archivos" path="." />
+</paths>
