@@ -64,6 +64,11 @@ public class MainActivity extends Activity {
     /** Files being saved from the computer (remote mode), opened when done. */
     private final Set<Long> downloading = new HashSet<>();
     private BroadcastReceiver downloadDone;
+    /** An ed2k:// link the app was opened with, until the page is loaded.
+     *  Static: it survives the trip through the first-run screen. */
+    private static String pendingLink;
+    /** Whether the page is up, so a new link can go straight to it. */
+    private boolean pageLoaded;
 
     /** What the page reads to find the API, and the few things only the app
      *  can do (see frontend/src/lib/api.ts). Only given to the bundled page. */
@@ -111,6 +116,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        takeLink(getIntent());
         String mode = Connection.mode(this);
         if (mode == null) {
             startActivity(new Intent(this, SetupActivity.class));
@@ -260,7 +266,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (ready) {
-                    web.loadUrl(base + "/");
+                    web.loadUrl(withLink(base + "/"));
+                    pageLoaded = true;
                     return;
                 }
                 loading("No se puede conectar con " + base);
@@ -304,7 +311,8 @@ public class MainActivity extends Activity {
             main.post(() -> {
                 if (ready) {
                     loadedPort = port;
-                    web.loadUrl(START_URL);
+                    web.loadUrl(withLink(START_URL));
+                    pageLoaded = true;
                 } else if (attempt < 60) {
                     main.postDelayed(() -> waitForBackend(attempt + 1), 500);
                 } else {
@@ -312,6 +320,36 @@ public class MainActivity extends Activity {
                 }
             });
         }, "rustmule-wait").start();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // Already open (singleTask): load the page again with the link.
+        if (takeLink(intent) && pageLoaded && web != null) {
+            web.loadUrl(withLink(remote != null ? remote + "/" : START_URL));
+        }
+    }
+
+    /** Keeps an ed2k:// link from `intent`, if it brings one. */
+    private static boolean takeLink(Intent intent) {
+        Uri data = intent == null ? null : intent.getData();
+        if (data == null || !"ed2k".equalsIgnoreCase(data.getScheme())) {
+            return false;
+        }
+        pendingLink = data.toString();
+        return true;
+    }
+
+    /** `url` with the pending link for the page to add (lib/links.ts). */
+    private static String withLink(String url) {
+        String link = pendingLink;
+        pendingLink = null;
+        if (link == null) {
+            return url;
+        }
+        return url + (url.contains("?") ? "&" : "?") + "ed2k=" + Uri.encode(link);
     }
 
     /** A file in the downloads folder, by its name there, with another app. */
