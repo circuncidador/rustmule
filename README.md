@@ -155,6 +155,19 @@ momento:
    > Si lo que has bajado es un **programa** (`.exe`, `.apk`…), rustmule te
    > avisará antes de abrirlo: es la forma típica de colar un virus.
 
+### Enlaces ed2k de páginas web
+
+Muchas webs comparten archivos con enlaces que empiezan por `ed2k://`. Puedes
+hacer que, al pulsarlos, la descarga se añada directamente a rustmule:
+
+- **En Windows**: ve a **Configuración → Enlaces ed2k** y activa **Abrir los
+  enlaces ed2k con rustmule** (solo hace falta una vez). La primera vez que
+  pulses un enlace, el navegador te preguntará si quieres abrir rustmule:
+  marca **Permitir siempre** y pulsa **Abrir**.
+- **En el móvil**: no hay que activar nada. Al tocar un enlace ed2k, el
+  navegador te ofrecerá **abrirlo con rustmule**. Funciona también si usas el
+  móvil como mando del ordenador: la descarga se añade en el ordenador.
+
 Consejos:
 
 - Fíjate en las **fuentes**: cuantas más tenga un archivo, antes bajará.
