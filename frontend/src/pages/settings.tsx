@@ -13,7 +13,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { androidApp, api, type ObfuscationMode, type SettingKey, type Settings, type SettingsView } from '@/lib/api'
+import {
+  androidApp,
+  api,
+  type ObfuscationMode,
+  type SettingKey,
+  type Settings,
+  type SettingsView,
+  type UpnpStatus,
+} from '@/lib/api'
 import { useFileOpener } from '@/lib/open-file'
 import { toastError } from '@/lib/mutations'
 import { cn } from '@/lib/utils'
@@ -39,6 +47,32 @@ function changedFields(draft: Settings, saved: Settings): Partial<Settings> {
     }
   }
   return out
+}
+
+/** What the router said, under the UPnP option. */
+function UpnpLine() {
+  const security = useQuery({ queryKey: ['security'], queryFn: api.security })
+  const s: UpnpStatus | undefined = security.data?.upnp
+  if (!s || s.state === 'off') return null
+  const text =
+    s.state === 'searching'
+      ? 'Buscando el router…'
+      : s.state === 'open'
+        ? `Abiertos en el router (${s.router}): TCP ${s.tcpPort}${s.udpPort ? ` y UDP ${s.udpPort}` : ''}${
+            s.externalIp ? ` · IP pública ${s.externalIp}` : ''
+          }`
+        : s.error
+  return (
+    <p
+      className={cn(
+        'text-xs',
+        s.state === 'open' ? 'text-success' : s.state === 'failed' ? 'text-destructive' : 'text-muted-foreground',
+      )}
+      role="status"
+    >
+      {text}
+    </p>
+  )
 }
 
 /** Where finished downloads are, and how to get to them from here. */
@@ -250,6 +284,18 @@ function SettingsForm({ view }: { view: SettingsView }) {
               className="w-32"
             />
           </Field>
+          <ToggleField
+            label="Abrir los puertos con UPnP"
+            hint={
+              locked('upnp') && (fixed.requireInterface || fixed.portFromVpn)
+                ? 'Con la VPN no se usa: el puerto lo abre la VPN, y UPnP abriría el router de casa fuera del túnel.'
+                : 'Pide al router que abra el puerto TCP (y el UDP de Kad) hacia este equipo, para tener HighID sin tocar el router. Solo esos puertos, nunca el de esta web. Se cierran al desactivarlo o al salir.'
+            }
+            checked={draft.upnp}
+            onChange={(v) => set('upnp', v)}
+            locked={locked('upnp')}
+          />
+          {view.values.upnp ? <UpnpLine /> : null}
           <Separator />
           <Field
             label="Conexiones simultáneas"

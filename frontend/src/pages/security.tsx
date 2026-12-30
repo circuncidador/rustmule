@@ -7,6 +7,7 @@ import {
   FolderLock,
   Lock,
   Network,
+  Router,
   ShieldAlert,
   ShieldCheck,
   Waypoints,
@@ -117,6 +118,31 @@ export function SecurityPage() {
               {s.forwardedPort != null
                 ? `Asignado por la VPN (${s.forwardedPort}). rustmule lo sigue automáticamente.`
                 : 'No hay puerto asignado por la VPN; se usa el configurado.'}
+            </StatusCard>
+
+            <StatusCard
+              icon={Router}
+              title="UPnP"
+              ok={s.upnp.state === 'open' ? true : s.upnp.state === 'failed' ? false : null}
+              value={
+                s.upnp.state === 'open'
+                  ? 'Puertos abiertos'
+                  : s.upnp.state === 'searching'
+                    ? 'Buscando el router'
+                    : s.upnp.state === 'failed'
+                      ? 'No se pudo'
+                      : 'Desactivado'
+              }
+            >
+              {s.upnp.state === 'open'
+                ? `El router (${s.upnp.router}) reenvía a este equipo el TCP ${s.upnp.tcpPort}${
+                    s.upnp.udpPort ? ` y el UDP ${s.upnp.udpPort}` : ''
+                  }${s.upnp.externalIp ? `. Tu IP pública: ${s.upnp.externalIp}` : ''}. Se cierran al salir.`
+                : s.upnp.state === 'failed'
+                  ? s.upnp.error
+                  : s.upnp.state === 'searching'
+                    ? 'Preguntando al router por UPnP…'
+                    : 'rustmule no toca el router. Puedes activarlo en Configuración (sin VPN).'}
             </StatusCard>
 
             <StatusCard

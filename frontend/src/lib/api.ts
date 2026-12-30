@@ -177,11 +177,19 @@ export interface BanInfo {
   reason: string
 }
 
+export type UpnpStatus =
+  | { state: 'off' }
+  | { state: 'searching' }
+  | { state: 'open'; externalIp: string | null; tcpPort: number; udpPort: number | null; router: string }
+  | { state: 'failed'; error: string }
+
 export interface SecurityStatus {
   obfuscation: 'required' | 'preferred'
   tunnel: { interface: string; up: boolean } | null
   tcpPort: number
   forwardedPort: number | null
+  /** Ports opened on the router with UPnP. */
+  upnp: UpnpStatus
   rotateUserHash: boolean
   shareFiles: boolean
   ipfilterRanges: number
@@ -262,6 +270,7 @@ export interface Settings {
   auditLog: boolean
   auditVerbose: boolean
   kadEnabled: boolean
+  upnp: boolean
 }
 
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace'
