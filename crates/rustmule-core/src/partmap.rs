@@ -220,6 +220,34 @@ impl PartMap {
             .collect()
     }
 
+    /// How much of each part has arrived, 0–100: the bar fills as data
+    /// comes in, not only when a whole 9.28 MB part is verified.
+    pub(crate) fn part_fill(&self) -> Vec<u8> {
+        self.parts
+            .iter()
+            .map(|p| {
+                if p.verified {
+                    return 100;
+                }
+                let len = (p.end - p.start).max(1);
+                let got: u64 = p
+                    .blocks
+                    .iter()
+                    .map(|b| {
+                        if b.done {
+                            b.end - b.start
+                        } else {
+                            b.covered_bytes()
+                        }
+                    })
+                    .sum();
+                // All data in but not hashed yet also reads 100: the state
+                // (part_status) says it is waiting for the check.
+                u8::try_from((got * 100 / len).min(100)).unwrap_or(100)
+            })
+            .collect()
+    }
+
     /// Every part verified.
     pub(crate) fn is_complete(&self) -> bool {
         self.parts.iter().all(|p| p.verified)
@@ -387,6 +415,7 @@ mod tests {
                 part_ready: None
             }
         );
+        assert_eq!(m.part_fill(), [40], "fills with the data, before verifying");
         assert_eq!(m.completed_bytes(), 400);
         let a = m.accept(1, IP, 400, 1000).unwrap();
         assert_eq!(
