@@ -26,10 +26,26 @@ export interface FileToOpen {
 /** How to open a finished file from wherever this page runs:
  *  - Android app on the phone: with the phone's app for that type.
  *  - The computer running rustmule (desktop): with its default program.
+ *  - The computer where rustmule is installed as a service: through
+ *    rustmule-abrir.exe, with a one-use ticket (a service cannot open
+ *    anything on the desktop itself).
  *  - Android app as a remote, or any other browser: download it there. */
 export function useFileOpener() {
   const client = useQuery({ queryKey: ['client'], queryFn: api.client, staleTime: Infinity })
   const openHere = client.data?.openHere ?? false
+  const helper = client.data?.openWithHelper ?? false
+  /** Windows hands rustmule-abrir:<ticket> to rustmule-abrir.exe. A link
+   *  click launches it without touching this page (setting location.href
+   *  can leave the page half navigated if the address is not handled). */
+  const viaHelper = (ticket: Promise<{ url: string }>) =>
+    ticket.then(({ url }) => {
+      const a = document.createElement('a')
+      a.href = url
+      a.rel = 'noopener'
+      document.body.append(a)
+      a.click()
+      a.remove()
+    }, toastError)
   const [confirming, setConfirming] = useState<FileToOpen | null>(null)
 
   const launch = (f: FileToOpen) => {
@@ -37,6 +53,8 @@ export function useFileOpener() {
       androidApp.openFile(f.name)
     } else if (openHere) {
       api.openFile(f.hash).catch(toastError)
+    } else if (helper) {
+      void viaHelper(api.fileTicket(f.hash, 'open'))
     } else if (inAppRemote) {
       // A WebView hands an attachment to the download manager.
       window.location.href = fileUrl(f.hash, true)
@@ -48,13 +66,14 @@ export function useFileOpener() {
 
   return {
     /** Where the file opens, for labels. */
-    target: androidApp || openHere ? ('here' as const) : ('download' as const),
+    target: androidApp || openHere || helper ? ('here' as const) : ('download' as const),
     /** The computer can show it in its folder. */
-    canReveal: openHere,
-    canOpenFolder: openHere,
+    canReveal: openHere || helper,
+    canOpenFolder: openHere || helper,
     open: (f: FileToOpen) => (isProgram(f.name) ? setConfirming(f) : launch(f)),
-    reveal: (f: FileToOpen) => api.revealFile(f.hash).catch(toastError),
-    openFolder: () => api.openFolder().catch(toastError),
+    reveal: (f: FileToOpen) =>
+      helper ? viaHelper(api.fileTicket(f.hash, 'reveal')) : api.revealFile(f.hash).catch(toastError),
+    openFolder: () => (helper ? viaHelper(api.folderTicket()) : api.openFolder().catch(toastError)),
     confirming,
     confirm: () => {
       if (confirming) launch(confirming)
