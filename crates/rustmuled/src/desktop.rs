@@ -25,10 +25,6 @@ fn env_flag(k: &str) -> bool {
         .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
 }
 
-fn unset(k: &str) -> bool {
-    std::env::var(k).map_or(true, |v| v.trim().is_empty())
-}
-
 /// Folder that holds the program (or the current folder if unknown).
 pub(crate) fn base_dir() -> PathBuf {
     std::env::current_exe()
@@ -38,14 +34,14 @@ pub(crate) fn base_dir() -> PathBuf {
 }
 
 /// Folders next to the program, for whatever the environment left unset.
-pub(crate) fn apply(config: &mut Config, base: &Path) {
-    if unset("RUSTMULE_DATA_DIR") {
+pub(crate) fn apply(config: &mut Config, vars: &crate::Vars, base: &Path) {
+    if vars.get("RUSTMULE_DATA_DIR").is_none() {
         config.data_dir = base.join("datos");
     }
-    if unset("RUSTMULE_INCOMING_DIR") {
+    if vars.get("RUSTMULE_INCOMING_DIR").is_none() {
         config.incoming_dir = base.join("Descargas");
     }
-    if unset("RUSTMULE_TEMP_DIR") {
+    if vars.get("RUSTMULE_TEMP_DIR").is_none() {
         config.temp_dir = base.join("datos").join("temporales");
     }
 }

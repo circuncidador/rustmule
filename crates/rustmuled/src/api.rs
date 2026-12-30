@@ -38,7 +38,7 @@ pub(crate) fn router(
     cors_origin: Option<&str>,
     api_token: Option<String>,
     web_dir: Option<&std::path::Path>,
-    desktop: bool,
+    mode: crate::Mode,
 ) -> anyhow::Result<Router> {
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -70,6 +70,9 @@ pub(crate) fn router(
         .route("/files/{hash}/open", post(crate::files::open_file))
         .route("/files/{hash}/reveal", post(crate::files::reveal_file))
         .route("/folder/open", post(crate::files::open_folder))
+        .route("/files/{hash}/ticket", post(crate::files::file_ticket))
+        .route("/folder/ticket", post(crate::files::folder_ticket))
+        .route("/open-ticket/{ticket}", get(crate::files::redeem_ticket))
         .route("/link-handler", post(crate::files::set_link_handler))
         .route("/downloads/{hash}/resume", post(resume_download))
         .route("/shared", get(shared))
@@ -84,7 +87,8 @@ pub(crate) fn router(
         .route("/ws", get(ws))
         .layer(DefaultBodyLimit::max(SERVER_MET_LIMIT))
         .layer(Extension(audit))
-        .layer(Extension(crate::files::Desktop(desktop)))
+        .layer(Extension(mode))
+        .layer(Extension(crate::files::Tickets::default()))
         .with_state(engine);
 
     let token = ApiToken(api_token.filter(|t| !t.is_empty()).map(Into::into));
@@ -158,7 +162,12 @@ async fn local_only(
         tracing::warn!(%peer, "refused API request from a public address");
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response();
     }
+    // rustmule-abrir.exe has no password: its ticket is the proof (and the
+    // handler only answers this computer).
+    let path = req.uri().path();
+    let ticket = path.starts_with("/open-ticket/") || path.starts_with("/api/open-ticket/");
     if let Some(expected) = &token.0
+        && !ticket
         && !request_has_token(&req, expected)
     {
         return (
