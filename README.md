@@ -191,8 +191,11 @@ usa una VPN (por ejemplo, la app de ProtonVPN). La versión para Docker la
 trae integrada (ver [avanzado](docs/AVANZADO.md)).
 
 **Pone «LowID». ¿Pasa algo?** Funciona igual, pero algo más despacio, porque
-tu router no deja entrar a otros usuarios. Se arregla abriendo un puerto en
-el router; si no sabes hacerlo, puedes dejarlo así.
+tu router no deja entrar a otros usuarios. Lo más fácil: ve a
+**Configuración**, activa **Abrir los puertos con UPnP** y pulsa **Guardar**.
+rustmule le pedirá al router que abra el puerto, y debajo te dirá si lo ha
+conseguido. Si pone que no hay router con UPnP, actívalo en la configuración
+del router o abre allí el puerto a mano. Si no sabes, puedes dejarlo así.
 
 **No encuentra nada.** Comprueba que arriba ponga **HighID** o **LowID**
 (conectado a un servidor) y que **Kad** esté **Conectado**. Si no, repite los

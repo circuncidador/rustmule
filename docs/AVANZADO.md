@@ -558,6 +558,32 @@ cargo test --workspace          # incluye un test de extremo a extremo con servi
 cd frontend && npx oxlint src && npm run build
 ```
 
+## Abrir los puertos con UPnP
+
+**Configuración → Abrir los puertos con UPnP** (o `RUSTMULE_UPNP=true`), como
+la opción de eMule. Desactivada por defecto.
+
+- Busca el router con SSDP y le pide reenviar a este equipo el **puerto TCP
+  de clientes** y, con Kad, el **UDP de Kad**, cada uno al mismo puerto. Nunca
+  el de la web ni el de la API.
+- Las aperturas llevan una concesión de una hora que se renueva cada media
+  hora; si cambia el puerto TCP se cierra el viejo y se abre el nuevo; al
+  desactivar la opción o salir se quitan. Si rustmule muere sin cerrarlas,
+  el router las retira al acabar la concesión. Si el router solo acepta
+  aperturas permanentes, se usan y se quitan igualmente al salir.
+- Si el router rechaza una, no queda nada a medias, y el motivo se muestra
+  en Configuración y en **Seguridad → UPnP** (puerto usado por otro equipo,
+  UPnP desactivado en el router…). Sin router con UPnP, reintenta cada 10
+  minutos.
+- `igd-next` solo acepta direcciones de control del mismo equipo que
+  contestó a la búsqueda, así que otro aparato de la red no puede desviarlo.
+- **Con VPN** (`RUSTMULE_REQUIRE_INTERFACE` o `RUSTMULE_PORT_FILE`) queda
+  bloqueada: el puerto lo abre la VPN, y UPnP abriría el router de casa fuera
+  del túnel y del kill switch.
+- **En Docker sin VPN** solo funciona con `network_mode: host`: en la red
+  puente del contenedor la búsqueda (multidifusión) no llega al router. En el
+  zip de Windows y en la app de Android funciona directamente.
+
 ## Configuración
 
 La página **Configuración** de la web cubre lo habitual: nick, conectar al
@@ -701,6 +727,7 @@ la API no sirve líneas.
 | `RUSTMULE_MAX_CONNECTIONS` | `40` | Conexiones salientes simultáneas |
 | `RUSTMULE_MAX_SESSIONS_PER_FILE` | `6` | Fuentes simultáneas por descarga |
 | `RUSTMULE_KAD` | `true` | Conectar a la red Kad (solo cliente, solo cifrado) |
+| `RUSTMULE_UPNP` | `false` | Abrir el puerto TCP y el UDP de Kad en el router con UPnP. Sin efecto (y bloqueada) con VPN |
 | `RUSTMULE_AUDIT_LOG` | `false` | Registro de auditoría (`audit.log` y página Registro) |
 | `RUSTMULE_AUDIT_VERBOSE` | `false` | Añadir el detalle de protocolo al registro |
 | `RUST_LOG` | `info` | Nivel de log de la consola de Docker (no afecta al registro de auditoría) |
