@@ -16,6 +16,7 @@ API y desarrollo. Si solo quieres usar rustmule en Windows o en el móvil, el
 - [App para Android](#app-para-android)
 - [Actualizar, parar y desinstalar](#actualizar-parar-y-desinstalar)
 - [Desarrollo](#desarrollo)
+- [Abrir los puertos con UPnP](#abrir-los-puertos-con-upnp)
 - [Configuración](#configuración)
 - [API](#api)
 - [Estructura](#estructura)
