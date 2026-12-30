@@ -12,6 +12,7 @@ API y desarrollo. Si solo quieres usar rustmule en Windows o en el móvil, el
 - [Requisitos](#requisitos)
 - [Arranque rápido con Docker (con VPN)](#arranque-rápido-con-docker-con-vpn)
 - [Imágenes precompiladas](#imágenes-precompiladas)
+- [Instalador de Windows (servicio)](#instalador-de-windows-servicio)
 - [Windows sin Docker](#windows-sin-docker)
 - [App para Android](#app-para-android)
 - [Actualizar, parar y desinstalar](#actualizar-parar-y-desinstalar)
@@ -309,6 +310,54 @@ docker compose -f docker-compose.novpn.yml -f docker-compose.images.yml up -d
 
 Para fijar una versión, pon `RUSTMULE_VERSION=0.2.0` en `.env`. Para
 actualizar, repite el mismo comando: descarga la imagen nueva si la hay.
+
+## Instalador de Windows (servicio)
+
+Cada versión publica también `rustmule-X.Y.Z-windows-instalador.exe`, hecho
+con [Inno Setup](https://jrsoftware.org/isinfo.php) desde
+`windows/installer/rustmule.iss`. Instala rustmule en `C:\Program Files\rustmule`
+como **servicio de Windows**:
+
+- Arranca con el equipo, aunque nadie haya iniciado sesión, con la cuenta
+  restringida **Servicio local** (sin permisos de administrador; solo puede
+  escribir en sus carpetas). Si falla, Windows lo vuelve a arrancar (a los
+  10 s, al minuto y cada 5 minutos).
+- Datos, ajustes y registro en `C:\ProgramData\rustmule`. Los ajustes salen
+  de dos ficheros con las mismas variables `RUSTMULE_*` de siempre:
+  `instalador.env`, que el instalador reescribe en cada instalación (por
+  ahora, la carpeta de descargas), y **`rustmule.env`**, el tuyo, que manda y
+  que el instalador nunca toca. Por ejemplo, para usarlo desde el móvil:
+  `RUSTMULE_API_ADDR=0.0.0.0:18080` y `RUSTMULE_API_TOKEN=tu contraseña`, y
+  `net stop rustmule` + `net start rustmule`. El registro está en
+  `rustmule.log` (empieza de nuevo pasados 5 MB).
+- La carpeta de descargas se elige en el asistente (por defecto
+  `C:\Users\Public\Downloads\rustmule`) y se recuerda en la siguiente
+  instalación. Sin asistente: `/VERYSILENT /DESCARGAS="D:\Descargas"`.
+- **Actualizar** es instalar encima: el instalador para el servicio, cambia
+  los ficheros, ejecuta `rustmule.exe service install` (que crea el servicio
+  o actualiza el que hay) y lo vuelve a arrancar.
+- Añade una regla del Firewall para `rustmule.exe` (un servicio no puede
+  mostrar el aviso), un acceso «rustmule» en el menú Inicio que abre
+  `http://127.0.0.1:18080` y, si se marca, se queda los enlaces `ed2k://`.
+- **Abrir descargas**: un servicio no puede abrir nada en tu escritorio. La
+  web pide un **vale** (`POST /api/files/{hash}/ticket`), aleatorio, de un
+  solo uso y que caduca al minuto, y abre `rustmule-abrir:<vale>`. Windows
+  se lo pasa a **`rustmule-abrir.exe`**, que corre en tu sesión sin ventana,
+  lo canjea (`GET /api/open-ticket/{vale}`, solo desde el propio equipo) y
+  abre el fichero, su carpeta o la de descargas. Una web ajena puede abrir
+  esa dirección, pero no conseguir un vale. Los enlaces `ed2k://` también
+  pasan por él, sin ventana negra.
+- Desinstalar quita el servicio, la regla y los protocolos; los datos y las
+  descargas se quedan.
+
+A mano: `rustmule.exe service install`, `service uninstall`, y
+`service run --foreground` para ver en la consola qué le pasa al servicio.
+
+El CI compila el instalador y lo prueba en `windows-latest`: instala sin
+asistente, comprueba que el servicio arranca (automático, Servicio local),
+responde y usa la carpeta elegida, que los vales y el protocolo funcionan y
+que está la regla del Firewall; instala otra vez encima; desinstala y
+comprueba que no queda nada salvo los datos.
 
 ## Windows sin Docker
 
@@ -761,6 +810,9 @@ de una red privada o de Tailscale.
 | POST | `/files/{hash}/open` | Abrirlo con el programa del sistema (solo si `openHere`; si no, 403) |
 | POST | `/files/{hash}/reveal` | Mostrarlo seleccionado en su carpeta (ídem) |
 | POST | `/folder/open` | Abrir la carpeta de descargas (ídem) |
+| POST | `/files/{hash}/ticket` | `{action: "open"\|"reveal"}`: vale de un solo uso para `rustmule-abrir.exe` (solo instalado como servicio, desde el propio equipo; `GET /client` da `openWithHelper`) |
+| POST | `/folder/ticket` | Vale para abrir la carpeta de descargas |
+| GET | `/open-ticket/{vale}` | Lo canjea `rustmule-abrir.exe`: `{action, path}`. Solo desde el propio equipo y sin contraseña (el vale es la prueba) |
 | POST | `/link-handler` | `{enabled}`: registrar o quitar rustmule como programa de los enlaces `ed2k://` (Windows, desde el propio ordenador; `GET /client` da `linkHandler`) |
 | POST | `/downloads/{hash}/pause` · `/resume` | Pausar · reanudar |
 | GET | `/shared` · POST `/shared/rescan` | Compartidos, con lo subido de cada uno |
@@ -791,7 +843,7 @@ crates/
   rustmuled/      binario: axum (REST + WebSocket), arranque y modo escritorio
 frontend/         Vite + React + TypeScript + Tailwind v4 + shadcn/ui + TanStack Query
 android/          app Android: ejecuta rustmuled o abre uno remoto en un WebView
-windows/          lo que acompaña a rustmule.exe en el zip (LEEME y lanzador)
+windows/          lo que acompaña a rustmule.exe en el zip, y el instalador (installer/)
 scripts/          servidor eD2k falso para pruebas
 ```
 

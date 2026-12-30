@@ -35,12 +35,43 @@ Y después sigue [**Primeros pasos**](#primeros-pasos).
 
 ## En Windows
 
-Funciona en Windows 10 y 11.
+Funciona en Windows 10 y 11. Hay dos formas; si dudas, usa el instalador.
 
-1. **Descarga el programa.** Entra en la
-   [página de la última versión](https://github.com/circuncidador/rustmule/releases/latest). Abajo, en el apartado **Assets**,
-   pulsa el archivo que termina en **`windows.zip`** (por ejemplo
-   `rustmule-0.4.0-windows.zip`). Se guardará en tu carpeta **Descargas**.
+### Con el instalador (recomendado)
+
+rustmule queda instalado y **funcionando siempre**: arranca solo al
+encender el ordenador, sin ventanas abiertas, aunque no hayas iniciado
+sesión.
+
+1. **Descarga el instalador.** Entra en la
+   [página de la última versión](https://github.com/circuncidador/rustmule/releases/latest) y, abajo, en **Assets**, pulsa el
+   archivo que termina en **`windows-instalador.exe`**.
+2. **Ábrelo** con doble clic. Si sale **«Windows protegió su PC»**, pulsa
+   **Más información** y **Ejecutar de todas formas** (sale porque el
+   programa es nuevo y no lo vende ninguna empresa). Cuando Windows pregunte
+   si quieres permitir que haga cambios, di que **Sí**.
+3. **Sigue el asistente.** Te preguntará **dónde guardar las descargas**: si
+   no sabes, deja la que viene. Pulsa **Siguiente** hasta **Instalar**.
+4. **Listo.** Al terminar se abre rustmule en tu navegador. A partir de
+   ahora, ábrelo desde el **menú Inicio → rustmule** (o escribe
+   **`http://127.0.0.1:18080`** en el navegador).
+
+Para abrir lo que has descargado, haz **doble clic** sobre ello en
+**Transferencias** o en **Histórico**. La primera vez, el navegador te
+preguntará si quieres **abrir rustmule-abrir**: marca **Permitir siempre** y
+pulsa **Abrir**.
+
+**Para actualizar**, descarga el instalador nuevo y ábrelo: se instala
+encima, sin perder nada.
+
+### Sin instalar (zip)
+
+Para probarlo o llevarlo en un USB. Funciona mientras tengas su ventana
+abierta.
+
+1. **Descarga el programa.** En la
+   [página de la última versión](https://github.com/circuncidador/rustmule/releases/latest), en **Assets**, pulsa el archivo que
+   termina en **`windows.zip`**. Se guardará en tu carpeta **Descargas**.
 
 2. **Descomprímelo.** Ve a tu carpeta **Descargas**, haz clic con el botón
    derecho sobre el archivo y elige **Extraer todo…** y luego **Extraer**.
@@ -207,13 +238,16 @@ del router o abre allí el puerto a mano. Si no sabes, puedes dejarlo así.
 [issue](https://github.com/circuncidador/rustmule/issues)): así se puede
 arreglar. Luego pulsa **Volver a abrir rustmule**.
 
-**¿Cómo lo actualizo?** Descarga el zip nuevo, descomprímelo y copia dentro
-de la carpeta nueva las carpetas **datos** y **Descargas** de la antigua. En
-el móvil, instala la apk nueva encima de la anterior.
+**¿Cómo lo actualizo?** Con el instalador, descarga el nuevo y ábrelo: se
+instala encima. Con el zip, descomprime el nuevo y copia dentro de la carpeta
+nueva las carpetas **datos** y **Descargas** de la antigua. En el móvil,
+instala la apk nueva encima de la anterior.
 
-**¿Cómo lo desinstalo?** En Windows, borra la carpeta **rustmule** (antes,
-saca de **Descargas** lo que quieras guardar). En el móvil, desinstala la app
-como cualquier otra.
+**¿Cómo lo desinstalo?** Si lo instalaste, desde **Configuración de Windows →
+Aplicaciones → rustmule → Desinstalar**: tus descargas se quedan donde
+estaban. Con el zip, borra la carpeta **rustmule** (antes, saca de
+**Descargas** lo que quieras guardar). En el móvil, desinstala la app como
+cualquier otra.
 
 ## Sobre el proyecto
 
