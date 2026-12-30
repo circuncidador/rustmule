@@ -58,27 +58,46 @@ const STATE_LABEL: Record<
   error: { label: 'Error', variant: 'destructive' },
 }
 
-const PART_CLASS: Record<string, string> = {
-  '0': 'bg-muted',
-  '1': 'bg-primary/40',
+/** What has arrived of a part: downloading, waiting for its hash check, or
+ *  verified. */
+const FILL_CLASS: Record<string, string> = {
+  '0': 'bg-primary/70',
+  '1': 'bg-primary/70',
   '2': 'bg-warning',
   '3': 'bg-primary',
 }
 
-/** eMule-style bar: one segment per 9.28 MB part. */
+/** eMule-style bar: one segment per 9.28 MB part, each filling as its data
+ *  arrives (not only once the whole part is verified). */
 function PartsBar({ d }: { d: DownloadInfo }) {
-  const parts = d.state === 'complete' ? '3' : d.parts || '0'
+  const complete = d.state === 'complete'
+  const parts = complete ? '3' : d.parts || '0'
+  const fill = (i: number, c: string) => {
+    if (complete || c === '3') return 100
+    const f = d.partFill?.[i]
+    if (f !== undefined) return f
+    // No per-part data (older server): the file's progress for one part.
+    return c === '2' ? 100 : parts.length === 1 && d.size > 0 ? (d.transferred / d.size) * 100 : 0
+  }
+  const verified = [...parts].filter((c) => c === '3').length
+  const checking = [...parts].filter((c) => c === '2').length
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <div className="flex h-2.5 w-full overflow-hidden rounded-sm" role="img" aria-label="Estado de las partes">
+        <div className="bg-muted flex h-2.5 w-full overflow-hidden rounded-sm" role="img" aria-label="Estado de las partes">
           {parts.split('').map((c, i) => (
-            <div key={i} className={cn('h-full flex-1 border-r border-background last:border-r-0', PART_CLASS[c])} />
+            <div key={i} className="border-background relative h-full flex-1 border-r last:border-r-0">
+              <div
+                className={cn('absolute inset-y-0 left-0 transition-[width] duration-500', FILL_CLASS[c] ?? 'bg-primary/70')}
+                style={{ width: `${fill(i, c)}%` }}
+              />
+            </div>
           ))}
         </div>
       </TooltipTrigger>
       <TooltipContent>
-        {[...parts].filter((c) => c === '3').length}/{parts.length} partes verificadas (MD4)
+        {verified}/{parts.length} partes verificadas (MD4)
+        {checking > 0 ? ` · ${checking} comprobándose` : ''}
       </TooltipContent>
     </Tooltip>
   )
