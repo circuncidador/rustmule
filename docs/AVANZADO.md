@@ -417,6 +417,15 @@ necesita el Docker ni otro ordenador.
   mediante un `FileProvider` (solo esa app recibe permiso para ese fichero).
   Las APK no se instalan desde aquí.
 - La configuración, en el almacenamiento privado de la app.
+- **Si la app se cierra**, `RustmuleApp` guarda el error (versión, modelo,
+  versión de Android y la traza) en `files/last-crash.txt` y, al abrirla de
+  nuevo, `CrashActivity` lo muestra con botones para copiarlo o compartirlo
+  antes de arrancar nada. Si cae el motor del WebView, se recarga la página
+  en vez de cerrarse la app. El registro de `rustmuled` está en
+  `files/rustmuled.log`.
+- Dependencias mínimas: `androidx.webkit` y el `androidx.core` 1.1.0 que trae
+  (para `FileProvider`). Las versiones nuevas de `androidx.core` añaden
+  `androidx.startup` y `profileinstaller`, que se ejecutan en cada arranque.
 - La API solo escucha en el propio móvil y pide un token nuevo en cada
   arranque, para que ninguna otra app instalada pueda manejar rustmule.
 

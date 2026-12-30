@@ -198,6 +198,12 @@ el router; si no sabes hacerlo, puedes dejarlo así.
 (conectado a un servidor) y que **Kad** esté **Conectado**. Si no, repite los
 [primeros pasos](#primeros-pasos).
 
+**La app del móvil se cierra sola.** Al volver a abrirla verás la pantalla
+**«rustmule se cerró por un error»**. Pulsa **Compartir informe** y envíalo
+(por ejemplo, abriendo un
+[issue](https://github.com/circuncidador/rustmule/issues)): así se puede
+arreglar. Luego pulsa **Volver a abrir rustmule**.
+
 **¿Cómo lo actualizo?** Descarga el zip nuevo, descomprímelo y copia dentro
 de la carpeta nueva las carpetas **datos** y **Descargas** de la antigua. En
 el móvil, instala la apk nueva encima de la anterior.
