@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Environment;
 import android.os.Looper;
+import android.util.Log;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
@@ -117,6 +118,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         takeLink(getIntent());
+        // It closed last time: show why, before starting anything again.
+        if (RustmuleApp.lastCrash(this) != null) {
+            startActivity(new Intent(this, CrashActivity.class));
+            finish();
+            return;
+        }
         String mode = Connection.mode(this);
         if (mode == null) {
             startActivity(new Intent(this, SetupActivity.class));
@@ -170,6 +177,15 @@ public class MainActivity extends Activity {
         }
 
         web.setWebViewClient(new WebViewClient() {
+            /** The web engine died (it runs apart): reopen the page instead of
+             *  letting Android close the whole app. */
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                Log.w("rustmule", "WebView renderer gone, crashed=" + detail.didCrash());
+                recreate();
+                return true;
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return local ? assets.shouldInterceptRequest(request.getUrl()) : null;
