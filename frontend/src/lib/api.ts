@@ -414,7 +414,10 @@ export const api = {
   importServerMet: (file: Blob) => request<{ added: number }>('POST', '/servers/import', file),
   importServerMetUrl: (url: string) => request<{ added: number }>('POST', '/servers/import/url', { url }),
 
-  client: () => request<{ openHere: boolean; linkHandler?: boolean }>('GET', '/client'),
+  client: () => request<{ openHere: boolean; openWithHelper?: boolean; linkHandler?: boolean }>('GET', '/client'),
+  fileTicket: (hash: string, action: 'open' | 'reveal') =>
+    request<{ url: string }>('POST', `/files/${hash}/ticket`, { action }),
+  folderTicket: () => request<{ url: string }>('POST', '/folder/ticket'),
   setLinkHandler: (enabled: boolean) => request<void>('POST', '/link-handler', { enabled }),
   openFile: (hash: string) => request<void>('POST', `/files/${hash}/open`),
   revealFile: (hash: string) => request<void>('POST', `/files/${hash}/reveal`),
