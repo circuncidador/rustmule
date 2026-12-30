@@ -128,6 +128,8 @@ export interface DownloadInfo {
   activeSources: number
   /** One char per part: 0 missing, 1 partial, 2 downloaded, 3 verified. */
   parts: string
+  /** How much of each part has arrived, 0–100 (same order as `parts`). */
+  partFill?: number[]
   fileName: string | null
   error: string | null
   addedAt: number
