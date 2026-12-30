@@ -68,6 +68,8 @@ pub struct Settings {
     pub audit_verbose: bool,
     /// Join the Kad network.
     pub kad_enabled: bool,
+    /// Open the ports on the router with UPnP.
+    pub upnp: bool,
 }
 
 /// A change request: only the fields present are touched. Also the format of
@@ -122,6 +124,9 @@ pub struct SettingsUpdate {
     /// Join the Kad network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kad_enabled: Option<bool>,
+    /// Open the ports on the router with UPnP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upnp: Option<bool>,
 }
 
 /// Fixed paths, shown read-only.
@@ -197,6 +202,7 @@ impl Settings {
             audit_log: c.audit_log,
             audit_verbose: c.audit_verbose,
             kad_enabled: c.kad_enabled,
+            upnp: c.upnp,
         }
     }
 }
@@ -224,6 +230,7 @@ impl SettingsUpdate {
         push(self.audit_log.is_some(), "auditLog");
         push(self.audit_verbose.is_some(), "auditVerbose");
         push(self.kad_enabled.is_some(), "kadEnabled");
+        push(self.upnp.is_some(), "upnp");
         v
     }
 
@@ -271,6 +278,9 @@ impl SettingsUpdate {
         }
         if l("kadEnabled") {
             self.kad_enabled = None;
+        }
+        if l("upnp") {
+            self.upnp = None;
         }
         self
     }
@@ -387,6 +397,9 @@ impl SettingsUpdate {
         if let Some(v) = self.kad_enabled {
             cfg.kad_enabled = v;
         }
+        if let Some(v) = self.upnp {
+            cfg.upnp = v;
+        }
     }
 
     /// Fills absent fields from `other` (newer wins).
@@ -407,6 +420,7 @@ impl SettingsUpdate {
             audit_log: self.audit_log.or(base.audit_log),
             audit_verbose: self.audit_verbose.or(base.audit_verbose),
             kad_enabled: self.kad_enabled.or(base.kad_enabled),
+            upnp: self.upnp.or(base.upnp),
         }
     }
 }

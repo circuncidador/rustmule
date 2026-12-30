@@ -65,6 +65,9 @@ struct Inner {
     tcp_port: AtomicU16,
     port_tx: watch::Sender<u16>,
     forwarded_port: AtomicU16,
+    /// The UPnP option, for [`crate::upnp::run`].
+    upnp_tx: watch::Sender<bool>,
+    upnp_status: Mutex<crate::upnp::UpnpStatus>,
     skipped_plain_sources: AtomicU64,
     tunnel_warned: AtomicBool,
     /// Kad client.
@@ -231,6 +234,7 @@ impl Engine {
 
         let (events, _) = broadcast::channel(256);
         let (port_tx, _) = watch::channel(config.tcp_port);
+        let (upnp_tx, _) = watch::channel(config.upnp);
         let tcp_port = AtomicU16::new(config.tcp_port);
         let engine = Self {
             inner: Arc::new(Inner {
@@ -242,6 +246,8 @@ impl Engine {
                 tcp_port,
                 port_tx,
                 forwarded_port: AtomicU16::new(0),
+                upnp_tx,
+                upnp_status: Mutex::new(crate::upnp::UpnpStatus::Off),
                 skipped_plain_sources: AtomicU64::new(0),
                 tunnel_warned: AtomicBool::new(false),
                 state: Mutex::new(State {
@@ -282,6 +288,7 @@ impl Engine {
         tokio::spawn(engine.clone().source_requery_loop());
         tokio::spawn(engine.clone().scheduler_loop());
         tokio::spawn(kad::run(engine.clone()));
+        tokio::spawn(crate::upnp::run(engine.clone()));
         engine.rescan_shared();
 
         if engine.config().auto_connect && !engine.state().servers.is_empty() {
@@ -341,6 +348,49 @@ impl Engine {
 
     pub(crate) fn port_watch(&self) -> watch::Receiver<u16> {
         self.inner.port_tx.subscribe()
+    }
+
+    pub(crate) fn upnp_watch(&self) -> watch::Receiver<bool> {
+        self.inner.upnp_tx.subscribe()
+    }
+
+    pub(crate) fn set_upnp_status(&self, status: crate::upnp::UpnpStatus) {
+        let changed = {
+            let mut cur = self
+                .inner
+                .upnp_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = *cur != status;
+            *cur = status;
+            changed
+        };
+        if changed {
+            self.emit(Event::SecurityChanged);
+        }
+    }
+
+    /// Closes the ports opened with UPnP before rustmule exits (a few
+    /// seconds at most: the router may not answer).
+    pub async fn release_upnp(&self) {
+        let _ = self.inner.upnp_tx.send(false);
+        let wait = async {
+            loop {
+                let open = matches!(
+                    *self
+                        .inner
+                        .upnp_status
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    crate::upnp::UpnpStatus::Open { .. }
+                );
+                if !open {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(3), wait).await;
     }
 
     /// Our address as peers see it (HighID only).
@@ -1963,9 +2013,17 @@ impl Engine {
             .into_iter()
             .find(|f| before.locked.contains(f))
         {
-            return Err(EngineError::InvalidInput(format!(
-                "«{f}» está fijado en docker-compose.yml; quita esa variable para gestionarlo desde aquí"
-            )));
+            let vpn = before.require_interface.is_some() || before.port_file.is_some();
+            return Err(EngineError::InvalidInput(if f == "upnp" && vpn {
+                "Con la VPN no se usa UPnP: el puerto lo abre la VPN, y UPnP abriría el router \
+                 de casa fuera del túnel."
+                    .to_owned()
+            } else {
+                format!(
+                    "«{f}» está fijado en docker-compose.yml; quita esa variable para \
+                     gestionarlo desde aquí"
+                )
+            }));
         }
         let update = update
             .validate(&before)
@@ -2027,6 +2085,9 @@ impl Engine {
             self.inner.kad.set_enabled(after.kad_enabled);
             self.on_kad_status_changed();
         }
+        if after.upnp != before.upnp {
+            let _ = self.inner.upnp_tx.send(after.upnp);
+        }
         if !after.rotate_user_hash && self.inner.rotate_at_start {
             // Keep this session's identity from now on.
             persist::save_in_background(
@@ -2085,6 +2146,12 @@ impl Engine {
                 }),
             tcp_port: self.tcp_port(),
             forwarded_port: (fwd != 0).then_some(fwd),
+            upnp: self
+                .inner
+                .upnp_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
             rotate_user_hash: self.config().rotate_user_hash,
             share_files: self.config().share_files,
             ipfilter_ranges: g.filter_len(),

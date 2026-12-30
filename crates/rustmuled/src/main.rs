@@ -140,6 +140,8 @@ async fn main() -> anyhow::Result<()> {
     .await
     .context("API server failed")?;
 
+    // Ports opened on the router are closed again, not left to their lease.
+    engine.release_upnp().await;
     engine.shutdown();
     tracing::info!("bye");
     Ok(())
