@@ -140,7 +140,7 @@ impl Config {
     }
 
     /// [`Config::from_env`] with the variables given by `get`.
-    pub(crate) fn from_vars(get: impl Fn(&str) -> Option<String>) -> Self {
+    pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Self {
         let mut c = Self::default();
         let var = |k: &str| get(k).filter(|v| !v.trim().is_empty());
         // Each setting the environment fixes is locked against UI changes.

@@ -18,12 +18,68 @@ use rustmule_core::{CompletedFile, Engine, EngineError};
 use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::Mode;
 use crate::api::{ApiError, ApiResult, parse_hash};
 
-/// Whether this rustmule is the one on the user's own computer (desktop
-/// mode): only then can it open files "here".
-#[derive(Clone, Copy)]
-pub(crate) struct Desktop(pub(crate) bool);
+/// How long a ticket for rustmule-abrir.exe is valid.
+const TICKET_TTL: Duration = Duration::from_secs(60);
+
+/// What rustmule-abrir.exe is asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Action {
+    /// Open the file with its program.
+    Open,
+    /// Show it selected in its folder.
+    Reveal,
+    /// Open the downloads folder.
+    Folder,
+}
+
+/// One-use tickets for rustmule-abrir.exe.
+///
+/// A service cannot open programs on the user's desktop, so the web asks for
+/// a ticket and hands it to `rustmule-abrir:<ticket>`, which Windows runs in
+/// the user's session. A web page could open that address too, but cannot
+/// get a ticket: creating one is an API call whose answer the browser does
+/// not let another site read (and it needs the password, when there is
+/// one). A ticket names a file already checked to be in the downloads
+/// folder, is random, lasts a minute and works once.
+#[derive(Clone, Default)]
+pub(crate) struct Tickets(Arc<Mutex<HashMap<String, Issued>>>);
+
+/// When a ticket was issued, and what it opens.
+type Issued = (Instant, Action, PathBuf);
+
+impl Tickets {
+    fn issue(&self, action: Action, path: PathBuf) -> String {
+        let ticket: String = rand::random::<[u8; 16]>()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.retain(|_, (at, ..)| at.elapsed() < TICKET_TTL);
+        map.insert(ticket.clone(), (Instant::now(), action, path));
+        ticket
+    }
+
+    fn redeem(&self, ticket: &str) -> Option<(Action, PathBuf)> {
+        let mut map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (at, action, path) = map.remove(ticket)?;
+        (at.elapsed() < TICKET_TTL).then_some((action, path))
+    }
+}
 
 /// What the client asking can do with a finished file.
 #[derive(Serialize)]
@@ -32,6 +88,9 @@ pub(crate) struct ClientView {
     /// Open it with this computer's programs: desktop mode, and the request
     /// comes from this same computer.
     open_here: bool,
+    /// Same, through rustmule-abrir.exe: installed as a service, and the
+    /// request comes from this same computer.
+    open_with_helper: bool,
     /// Whether browsers send `ed2k://` links to this rustmule; absent where
     /// it cannot register for them (only on Windows, from this computer).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,10 +98,10 @@ pub(crate) struct ClientView {
 }
 
 pub(crate) async fn client(
-    Extension(Desktop(desktop)): Extension<Desktop>,
+    Extension(mode): Extension<Mode>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> Json<ClientView> {
-    let here = open_here(desktop, peer);
+    let here = open_here(mode, peer);
     let link_handler = if here {
         tokio::task::spawn_blocking(crate::desktop::link_handler)
             .await
@@ -53,6 +112,7 @@ pub(crate) async fn client(
     };
     Json(ClientView {
         open_here: here,
+        open_with_helper: with_helper(mode, peer),
         link_handler,
     })
 }
@@ -64,11 +124,11 @@ pub(crate) struct LinkHandlerReq {
 
 /// Makes browsers open `ed2k://` links with this rustmule (Windows).
 pub(crate) async fn set_link_handler(
-    Extension(Desktop(desktop)): Extension<Desktop>,
+    Extension(mode): Extension<Mode>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(req): Json<LinkHandlerReq>,
 ) -> ApiResult<StatusCode> {
-    if !open_here(desktop, peer) {
+    if !open_here(mode, peer) {
         return Ok(StatusCode::FORBIDDEN);
     }
     tokio::task::spawn_blocking(move || crate::desktop::set_link_handler(req.enabled))
@@ -78,8 +138,83 @@ pub(crate) async fn set_link_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn open_here(desktop: bool, peer: SocketAddr) -> bool {
-    desktop && peer.ip().is_loopback()
+fn open_here(mode: Mode, peer: SocketAddr) -> bool {
+    mode == Mode::Desktop && peer.ip().is_loopback()
+}
+
+fn with_helper(mode: Mode, peer: SocketAddr) -> bool {
+    mode == Mode::Service && peer.ip().is_loopback()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TicketReq {
+    action: Action,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TicketView {
+    /// What the web opens: Windows hands it to rustmule-abrir.exe.
+    url: String,
+}
+
+/// A ticket to open (or show) a finished file through rustmule-abrir.exe.
+pub(crate) async fn file_ticket(
+    State(e): State<Engine>,
+    Extension(mode): Extension<Mode>,
+    Extension(tickets): Extension<Tickets>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(hash): Path<String>,
+    Json(req): Json<TicketReq>,
+) -> ApiResult<Response> {
+    if !with_helper(mode, peer) || req.action == Action::Folder {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let hash = parse_hash(&hash)?;
+    let CompletedFile { path, .. } = blocking(move || e.completed_file(&hash)).await?;
+    let ticket = tickets.issue(req.action, path);
+    Ok(Json(TicketView {
+        url: format!("rustmule-abrir:{ticket}"),
+    })
+    .into_response())
+}
+
+/// A ticket to open the downloads folder through rustmule-abrir.exe.
+pub(crate) async fn folder_ticket(
+    State(e): State<Engine>,
+    Extension(mode): Extension<Mode>,
+    Extension(tickets): Extension<Tickets>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !with_helper(mode, peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let ticket = tickets.issue(Action::Folder, e.incoming_dir());
+    Json(TicketView {
+        url: format!("rustmule-abrir:{ticket}"),
+    })
+    .into_response()
+}
+
+#[derive(Serialize)]
+pub(crate) struct Redeemed {
+    action: Action,
+    path: PathBuf,
+}
+
+/// rustmule-abrir.exe exchanges its ticket for what to open. Only from this
+/// computer; no password needed: the ticket is the proof.
+pub(crate) async fn redeem_ticket(
+    Extension(tickets): Extension<Tickets>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(ticket): Path<String>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match tickets.redeem(&ticket) {
+        Some((action, path)) => Json(Redeemed { action, path }).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -175,50 +310,44 @@ fn header_value(s: &str) -> HeaderValue {
 /// Opens the file with this computer's default program.
 pub(crate) async fn open_file(
     State(e): State<Engine>,
-    Extension(Desktop(desktop)): Extension<Desktop>,
+    Extension(mode): Extension<Mode>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(hash): Path<String>,
 ) -> ApiResult<StatusCode> {
-    on_this_computer(&e, desktop, peer, &hash, Action::Open).await
+    on_this_computer(&e, mode, peer, &hash, Action::Open).await
 }
 
 /// Shows the file selected in its folder.
 pub(crate) async fn reveal_file(
     State(e): State<Engine>,
-    Extension(Desktop(desktop)): Extension<Desktop>,
+    Extension(mode): Extension<Mode>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(hash): Path<String>,
 ) -> ApiResult<StatusCode> {
-    on_this_computer(&e, desktop, peer, &hash, Action::Reveal).await
+    on_this_computer(&e, mode, peer, &hash, Action::Reveal).await
 }
 
 /// Opens the downloads folder in the file manager.
 pub(crate) async fn open_folder(
     State(e): State<Engine>,
-    Extension(Desktop(desktop)): Extension<Desktop>,
+    Extension(mode): Extension<Mode>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> ApiResult<StatusCode> {
-    if !open_here(desktop, peer) {
+    if !open_here(mode, peer) {
         return Ok(StatusCode::FORBIDDEN);
     }
     crate::desktop::open_path(&e.incoming_dir()).map_err(|err| ApiError(EngineError::Io(err)))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Clone, Copy)]
-enum Action {
-    Open,
-    Reveal,
-}
-
 async fn on_this_computer(
     e: &Engine,
-    desktop: bool,
+    mode: Mode,
     peer: SocketAddr,
     hash: &str,
     action: Action,
 ) -> ApiResult<StatusCode> {
-    if !open_here(desktop, peer) {
+    if !open_here(mode, peer) {
         // From the phone, the file would open on the computer: no one would
         // see it. The web downloads it instead.
         return Ok(StatusCode::FORBIDDEN);
@@ -227,8 +356,8 @@ async fn on_this_computer(
     let e = e.clone();
     let CompletedFile { path, .. } = blocking(move || e.completed_file(&hash)).await?;
     let result = match action {
-        Action::Open => crate::desktop::open_path(&path),
         Action::Reveal => crate::desktop::reveal_path(&path),
+        Action::Open | Action::Folder => crate::desktop::open_path(&path),
     };
     result.map_err(|err| ApiError(EngineError::Io(err)))?;
     Ok(StatusCode::NO_CONTENT)
@@ -291,8 +420,37 @@ mod tests {
     fn opening_here_needs_desktop_and_this_computer() {
         let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
         let lan: SocketAddr = "192.168.1.30:5000".parse().unwrap();
-        assert!(open_here(true, local));
-        assert!(!open_here(true, lan));
-        assert!(!open_here(false, local));
+        assert!(open_here(Mode::Desktop, local));
+        assert!(!open_here(Mode::Desktop, lan));
+        assert!(!open_here(Mode::Server, local));
+        assert!(
+            !open_here(Mode::Service, local),
+            "a service cannot open windows"
+        );
+        assert!(with_helper(Mode::Service, local));
+        assert!(!with_helper(Mode::Service, lan));
+        assert!(!with_helper(Mode::Desktop, local));
+    }
+
+    #[test]
+    fn tickets_work_once_and_only_the_one_issued() {
+        let t = Tickets::default();
+        let a = t.issue(Action::Open, PathBuf::from("/d/a.mkv"));
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, t.issue(Action::Open, PathBuf::from("/d/a.mkv")));
+        assert_eq!(t.redeem("nope"), None);
+        assert_eq!(
+            t.redeem(&a),
+            Some((Action::Open, PathBuf::from("/d/a.mkv")))
+        );
+        assert_eq!(t.redeem(&a), None, "used once");
+    }
+
+    #[test]
+    fn tickets_expire() {
+        let t = Tickets::default();
+        let a = t.issue(Action::Folder, PathBuf::from("/d"));
+        t.0.lock().unwrap().get_mut(&a).unwrap().0 -= TICKET_TTL;
+        assert_eq!(t.redeem(&a), None);
     }
 }
