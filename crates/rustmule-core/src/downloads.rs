@@ -167,6 +167,7 @@ pub(crate) struct Live {
     pub queued: u32,
     pub active: u32,
     pub parts: String,
+    pub part_fill: Vec<u8>,
     pub error: Option<String>,
 }
 
@@ -308,6 +309,7 @@ impl Active {
             queued: count(|s| matches!(s, SourceState::Queued)),
             active: count(|s| matches!(s, SourceState::Active(_))),
             parts: map.part_status(),
+            part_fill: map.part_fill(),
             error: lock(&self.error).clone(),
         }
     }

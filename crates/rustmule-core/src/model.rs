@@ -381,6 +381,9 @@ pub struct DownloadInfo {
     /// One character per part: 0 missing, 1 partial, 2 downloaded, 3 verified.
     #[serde(default, skip_deserializing)]
     pub parts: String,
+    /// How much of each part has arrived, 0–100 (not persisted).
+    #[serde(default, skip_deserializing)]
+    pub part_fill: Vec<u8>,
     /// Name in incoming once complete.
     #[serde(default)]
     pub file_name: Option<String>,

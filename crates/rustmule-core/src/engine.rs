@@ -1354,6 +1354,7 @@ impl Engine {
                     d.queued_sources = live.queued;
                     d.active_sources = live.active;
                     d.parts = live.parts;
+                    d.part_fill = live.part_fill;
                     if live.error.is_some() {
                         d.error = live.error;
                     }
@@ -1632,6 +1633,7 @@ impl Engine {
                 queued_sources: 0,
                 active_sources: 0,
                 parts: String::new(),
+                part_fill: Vec::new(),
                 file_name: None,
                 error: None,
                 added_at: now_secs(),
