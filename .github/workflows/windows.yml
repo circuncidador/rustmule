@@ -2,7 +2,8 @@ name: Windows
 
 # Builds rustmule-windows.zip: rustmuled.exe (as rustmule.exe), the web UI it
 # serves itself, and the "for the phone" launcher. Unzip and double-click; no
-# Docker, no WSL. On pull requests that touch it, and by hand; the release
+# Docker, no WSL. Also the installer (Inno Setup), which installs rustmule as
+# a Windows service, and tests it: install, update over it, uninstall. On pull requests that touch it, and by hand; the release
 # workflow calls it to attach the zip to each release.
 on:
   pull_request:
@@ -63,7 +64,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item target/release/rustmuled.exe "$dir/rustmule.exe"
           Copy-Item -Recurse frontend/dist "$dir/web"
-          Copy-Item windows/* $dir
+          Copy-Item "windows/LEEME.txt", "windows/rustmule para el movil.bat" $dir
           # Quick check that the program starts and serves the page.
           $env:RUSTMULE_NO_BROWSER = "1"
           $p = Start-Process -FilePath "$dir/rustmule.exe" -PassThru -WindowStyle Hidden
@@ -87,16 +88,96 @@ jobs:
           $out = "rustmule-$version-windows.zip"
           Compress-Archive -Path $dir -DestinationPath $out
           "file=$out" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      # The installer (windows/installer/rustmule.iss): rustmule as a service.
+      - name: Build the installer
+        id: setup
+        shell: pwsh
+        run: |
+          $version = "${{ steps.zip.outputs.version }}"
+          choco install innosetup -y --no-progress | Out-Null
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          $src = Join-Path $PWD "instalador"
+          New-Item -ItemType Directory -Force -Path $src | Out-Null
+          Copy-Item target/release/rustmuled.exe "$src/rustmule.exe"
+          Copy-Item target/release/rustmule-abrir.exe $src
+          Copy-Item -Recurse frontend/dist "$src/web"
+          & $iscc.FullName "/DAppVersion=$version" "/DSourceDir=$src" windows/installer/rustmule.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          "file=dist/rustmule-$version-windows-instalador.exe" >> $env:GITHUB_OUTPUT
+
+      # Install, update over it and uninstall, for real, on this runner.
+      - name: Test the installer
+        shell: pwsh
+        run: |
+          $setup = "${{ steps.setup.outputs.file }}"
+          $api = "http://127.0.0.1:18080/api"
+          function Install-Rustmule($log) {
+            $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList `
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DESCARGAS=C:\rm-descargas", "/LOG=$log"
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "setup exited with $($p.ExitCode)" }
+          }
+          function Wait-Service {
+            for ($i = 0; $i -lt 60; $i++) {
+              try { if ((Invoke-WebRequest -UseBasicParsing "$api/health").Content -eq "ok") { return } } catch {}
+              Start-Sleep -Seconds 1
+            }
+            Get-Content C:\ProgramData\rustmule\rustmule.log -Tail 40 -ErrorAction SilentlyContinue
+            throw "the service does not answer"
+          }
+          try {
+            Write-Host "== install"
+            Install-Rustmule "$PWD\install1.log"
+            $svc = Get-CimInstance Win32_Service -Filter "Name='rustmule'"
+            if (-not $svc -or $svc.State -ne "Running") { throw "service not running: $($svc.State)" }
+            if ($svc.StartMode -ne "Auto") { throw "service does not start with Windows: $($svc.StartMode)" }
+            if ($svc.StartName -notmatch "LocalService") { throw "service account: $($svc.StartName)" }
+            Wait-Service
+            $s = Invoke-RestMethod "$api/settings"
+            if ($s.fixed.incomingDir -ne "C:\rm-descargas") { throw "downloads folder: $($s.fixed.incomingDir)" }
+            if ((Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:18080/").StatusCode -ne 200) { throw "no web" }
+            $c = Invoke-RestMethod "$api/client"
+            if (-not $c.openWithHelper) { throw "the web would not open files through rustmule-abrir" }
+            $t = Invoke-RestMethod -Method Post "$api/folder/ticket"
+            $r = Invoke-RestMethod ("$api/open-ticket/" + $t.url.Split(":")[1])
+            if ($r.path -ne "C:\rm-descargas") { throw "ticket: $($r | ConvertTo-Json)" }
+            $cmd = (Get-ItemProperty "HKLM:\Software\Classes\rustmule-abrir\shell\open\command")."(default)"
+            if ($cmd -notmatch "rustmule-abrir.exe") { throw "rustmule-abrir: not registered" }
+            if (-not (Get-NetFirewallRule -DisplayName rustmule -ErrorAction SilentlyContinue)) { throw "no firewall rule" }
+
+            Write-Host "== install again over it (update)"
+            Install-Rustmule "$PWD\install2.log"
+            Wait-Service
+            if ((Invoke-RestMethod "$api/settings").fixed.incomingDir -ne "C:\rm-descargas") { throw "lost the folder" }
+
+            Write-Host "== uninstall"
+            Start-Process "C:\Program Files\rustmule\unins000.exe" -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+            for ($i = 0; $i -lt 30 -and (Get-Service rustmule -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+            if (Get-Service rustmule -ErrorAction SilentlyContinue) { throw "the service is still there" }
+            if (Test-Path "HKLM:\Software\Classes\rustmule-abrir") { throw "rustmule-abrir still registered" }
+            if (Get-NetFirewallRule -DisplayName rustmule -ErrorAction SilentlyContinue) { throw "firewall rule still there" }
+            if (-not (Test-Path C:\ProgramData\rustmule\datos)) { throw "uninstalling removed the data" }
+            Write-Host "installer OK"
+          } catch {
+            Get-Content C:\ProgramData\rustmule\rustmule.log -Tail 40 -ErrorAction SilentlyContinue
+            throw
+          }
+
       - uses: actions/upload-artifact@v7
         with:
           name: rustmule-windows
-          path: ${{ steps.zip.outputs.file }}
+          path: |
+            ${{ steps.zip.outputs.file }}
+            ${{ steps.setup.outputs.file }}
           if-no-files-found: error
       - name: Attach to the release
         if: inputs.tag
         shell: bash
-        run: gh release upload "$TAG" "$FILE" --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" "$ZIP" "$SETUP" --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          FILE: ${{ steps.zip.outputs.file }}
+          ZIP: ${{ steps.zip.outputs.file }}
+          SETUP: ${{ steps.setup.outputs.file }}
