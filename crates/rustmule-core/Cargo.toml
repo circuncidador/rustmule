@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+igd-next.workspace = true
 bytes.workspace = true
 cap-std.workspace = true
 ed2k-proto = { workspace = true, features = ["serde"] }

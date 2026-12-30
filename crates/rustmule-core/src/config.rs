@@ -74,6 +74,9 @@ pub struct Config {
     pub audit_verbose: bool,
     /// Join the Kad network (client only, obfuscated).
     pub kad_enabled: bool,
+    /// Ask the router (UPnP IGD) to forward the peer TCP and Kad UDP ports.
+    /// Off by default, and never with a VPN (see [`Config::from_env`]).
+    pub upnp: bool,
     /// Settings fixed by environment variables ([`crate::model::Settings`]
     /// field names). The web UI cannot change them.
     pub locked: BTreeSet<&'static str>,
@@ -104,6 +107,7 @@ impl Default for Config {
             audit_log: false,
             audit_verbose: false,
             kad_enabled: true,
+            upnp: false,
             locked: BTreeSet::new(),
         }
     }
@@ -129,10 +133,16 @@ impl Config {
     /// | `RUSTMULE_UPLOAD_SLOTS` | clients uploading at once |
     /// | `RUSTMULE_ALLOW_PRIVATE_PEERS` | `true` for LAN/loopback peers |
     /// | `RUSTMULE_MAX_CONNECTIONS` | outgoing peer connections |
+    /// | `RUSTMULE_UPNP` | `true` to open the ports on the router with UPnP (never with a VPN) |
     #[must_use]
     pub fn from_env() -> Self {
+        Self::from_vars(|k| std::env::var(k).ok())
+    }
+
+    /// [`Config::from_env`] with the variables given by `get`.
+    pub(crate) fn from_vars(get: impl Fn(&str) -> Option<String>) -> Self {
         let mut c = Self::default();
-        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let var = |k: &str| get(k).filter(|v| !v.trim().is_empty());
         // Each setting the environment fixes is locked against UI changes.
         for (env, field) in [
             ("RUSTMULE_NICK", "nickname"),
@@ -151,6 +161,7 @@ impl Config {
             ("RUSTMULE_AUDIT_LOG", "auditLog"),
             ("RUSTMULE_AUDIT_VERBOSE", "auditVerbose"),
             ("RUSTMULE_KAD", "kadEnabled"),
+            ("RUSTMULE_UPNP", "upnp"),
         ] {
             if var(env).is_some() {
                 c.locked.insert(field);
@@ -232,6 +243,48 @@ impl Config {
         if let Some(v) = var("RUSTMULE_KAD") {
             c.kad_enabled = flag(v);
         }
+        if let Some(v) = var("RUSTMULE_UPNP") {
+            c.upnp = flag(v);
+        }
+        // Behind a VPN the peer port is the VPN's (it forwards it); opening
+        // the home router would route around the tunnel and its kill switch.
+        if c.require_interface.is_some() || c.port_file.is_some() {
+            c.upnp = false;
+            c.locked.insert("upnp");
+        }
         c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(vars: &[(&str, &str)]) -> Config {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        Config::from_vars(|k| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+    }
+
+    #[test]
+    fn upnp_is_off_by_default_and_can_be_turned_on() {
+        assert!(!with(&[]).upnp);
+        assert!(!with(&[]).locked.contains("upnp"));
+        let c = with(&[("RUSTMULE_UPNP", "true")]);
+        assert!(c.upnp && c.locked.contains("upnp"));
+    }
+
+    #[test]
+    fn a_vpn_locks_upnp_off() {
+        for vpn in [
+            ("RUSTMULE_REQUIRE_INTERFACE", "tun0"),
+            ("RUSTMULE_PORT_FILE", "/tmp/forwarded_port"),
+        ] {
+            let c = with(&[vpn, ("RUSTMULE_UPNP", "true")]);
+            assert!(!c.upnp, "{vpn:?}");
+            assert!(c.locked.contains("upnp"), "{vpn:?}");
+        }
     }
 }

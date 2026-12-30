@@ -24,6 +24,7 @@ pub mod settings;
 mod shared;
 mod storage;
 mod upload;
+pub mod upnp;
 
 pub use config::{Config, ObfuscationMode};
 pub use engine::{CompletedFile, Engine};

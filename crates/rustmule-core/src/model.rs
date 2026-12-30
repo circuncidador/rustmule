@@ -537,6 +537,8 @@ pub struct SecurityStatus {
     pub tcp_port: u16,
     /// Port read from the VPN's port file, if configured.
     pub forwarded_port: Option<u16>,
+    /// Ports opened on the router with UPnP.
+    pub upnp: crate::upnp::UpnpStatus,
     /// A new user hash is generated on every start.
     pub rotate_user_hash: bool,
     /// Completed files are shared (announced and served).
