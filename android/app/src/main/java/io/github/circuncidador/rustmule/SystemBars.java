@@ -4,54 +4,76 @@ import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
+import android.util.Log;
 import android.view.View;
 import android.view.Window;
-
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 /**
- * Android 15 draws apps under the status bar and the gesture bar. The content
- * goes between them (and above the keyboard), and the bars take the page's
- * background colour, with dark or light icons to match.
+ * Android 15 draws apps under the status bar and the gesture bar. There the
+ * content goes between them (and above the keyboard); on older versions the
+ * system already does that. Everywhere the bars take the page's background
+ * colour, with dark or light icons to match.
+ *
+ * Only the platform's own API (no androidx), and nothing here may close the
+ * app: it is cosmetic, so any failure is logged and ignored.
  */
 final class SystemBars {
+    private static final String TAG = "rustmule";
+
     /** The web's --background in light and dark (frontend/src/index.css). */
     static final int LIGHT = 0xFFF9FAFA;
     static final int DARK = 0xFF0A1014;
 
     private SystemBars() {}
 
-    /** Same behaviour on every version: draw behind the bars, pad the root. */
-    @SuppressWarnings("deprecation")
+    /** Pads `root` by the bars and the keyboard where the app draws under them. */
     static void fit(Activity a, View root) {
-        Window w = a.getWindow();
-        WindowCompat.setDecorFitsSystemWindows(w, false);
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 29) {
-            // No grey scrim over the gesture bar: our colour shows instead.
-            w.setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT < 35) {
+            return;
         }
-        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
-            Insets i = insets.getInsets(WindowInsetsCompat.Type.systemBars()
-                    | WindowInsetsCompat.Type.displayCutout()
-                    | WindowInsetsCompat.Type.ime());
-            v.setPadding(i.left, i.top, i.right, i.bottom);
-            return WindowInsetsCompat.CONSUMED;
-        });
+        try {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "system bars: insets", e);
+        }
     }
 
     /** The colour behind the bars, and icons that read on it. */
+    @SuppressWarnings("deprecation")
     static void color(Activity a, View root, int color) {
-        root.setBackgroundColor(color);
-        boolean light = Color.luminance(color) > 0.5f;
-        WindowInsetsControllerCompat c = WindowCompat.getInsetsController(a.getWindow(), root);
-        c.setAppearanceLightStatusBars(light);
-        c.setAppearanceLightNavigationBars(light);
+        try {
+            root.setBackgroundColor(color);
+            Window w = a.getWindow();
+            View decor = w.getDecorView();
+            if (Build.VERSION.SDK_INT < 35) {
+                // Ignored (and transparent) from Android 15 on.
+                w.setStatusBarColor(color);
+                w.setNavigationBarColor(color);
+            }
+            boolean light = Color.luminance(color) > 0.5f;
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController c = decor.getWindowInsetsController();
+                if (c != null) {
+                    int both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    c.setSystemBarsAppearance(light ? both : 0, both);
+                }
+            } else {
+                int flags = decor.getSystemUiVisibility();
+                int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                decor.setSystemUiVisibility(light ? flags | lightFlags : flags & ~lightFlags);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "system bars: colour", e);
+        }
     }
 
     /** Until the page says otherwise: the web follows the system's theme. */

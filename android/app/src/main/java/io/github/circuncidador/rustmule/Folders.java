@@ -25,6 +25,9 @@ import java.io.IOException;
 final class Folders {
     private static final String PREFS = "folders";
     private static final String KEY_DOWNLOADS = "downloads";
+    /** Stored for "the app's own folder": putString(key, null) would remove
+     *  the key, and the app would ask again on every start. */
+    private static final String PRIVATE = "";
 
     private Folders() {}
 
@@ -56,7 +59,8 @@ final class Folders {
 
     /** The folder chosen, or null for the app's own. */
     static String chosenPath(Context c) {
-        return prefs(c).getString(KEY_DOWNLOADS, null);
+        String path = prefs(c).getString(KEY_DOWNLOADS, null);
+        return path == null || path.isEmpty() ? null : path;
     }
 
     static void choose(Context c, File folder) {
@@ -64,7 +68,7 @@ final class Folders {
     }
 
     static void choosePrivate(Context c) {
-        prefs(c).edit().putString(KEY_DOWNLOADS, null).apply();
+        prefs(c).edit().putString(KEY_DOWNLOADS, PRIVATE).apply();
     }
 
     /**
@@ -72,12 +76,16 @@ final class Folders {
      * permission can be taken away, an SD card removed), else the app's own.
      */
     static File downloads(Context c) {
-        String path = chosenPath(c);
-        if (path != null && hasStorageAccess(c)) {
-            File f = new File(path);
-            if (writable(f)) {
-                return f;
+        try {
+            String path = chosenPath(c);
+            if (path != null && hasStorageAccess(c)) {
+                File f = new File(path);
+                if (writable(f)) {
+                    return f;
+                }
             }
+        } catch (RuntimeException e) {
+            android.util.Log.w("rustmule", "downloads folder", e);
         }
         return privateFolder(c);
     }
