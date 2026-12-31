@@ -1,8 +1,9 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FolderOpen, FolderPlus, Lock, RotateCcw, Save, Smartphone, Trash2, TriangleAlert } from 'lucide-react'
+import { FolderOpen, FolderPlus, FolderSearch, Lock, RotateCcw, Save, Smartphone, Trash2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { FolderPicker } from '@/components/folder-picker'
 import { PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -75,36 +76,73 @@ function UpnpLine() {
   )
 }
 
-/** Where finished downloads are, and how to get to them from here. */
-function DownloadsFolderCard({ incomingDir }: { incomingDir: string }) {
+/** Where finished downloads go: chosen by browsing, opened from here. */
+function DownloadsFolderCard({
+  value,
+  saved,
+  locked,
+  onChange,
+}: {
+  value: string
+  saved: string
+  locked: boolean
+  onChange: (dir: string) => void
+}) {
   const opener = useFileOpener()
+  const [picking, setPicking] = useState(false)
   const onPhone = androidApp?.downloadsDir?.()
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Carpeta de descargas</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          Carpeta de descargas {locked && !onPhone ? <LockBadge /> : null}
+        </CardTitle>
         <CardDescription>
           Donde quedan los archivos terminados. Ábrelos con doble clic en Transferencias o en Histórico.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <CardContent className="space-y-3">
         {onPhone ? (
-          <>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2 text-sm font-medium">
               <Smartphone className="text-muted-foreground size-4 shrink-0" /> {onPhone}
             </div>
             <Button variant="outline" onClick={() => androidApp?.openAppSettings?.()}>
               <FolderOpen /> Cambiar carpeta
             </Button>
-          </>
+          </div>
         ) : (
           <>
-            <code className="text-xs break-all">{incomingDir}</code>
-            {opener.canOpenFolder ? (
-              <Button variant="outline" onClick={() => void opener.openFolder()}>
-                <FolderOpen /> Abrir carpeta
-              </Button>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <code className="text-xs break-all">{value}</code>
+              <div className="flex shrink-0 gap-2">
+                {opener.canOpenFolder && value === saved ? (
+                  <Button variant="outline" onClick={() => void opener.openFolder()}>
+                    <FolderOpen /> Abrir
+                  </Button>
+                ) : null}
+                <Button variant="outline" disabled={locked} onClick={() => setPicking(true)}>
+                  <FolderSearch /> Elegir carpeta
+                </Button>
+              </div>
+            </div>
+            {value !== saved ? (
+              <p className="text-muted-foreground text-xs">
+                Al guardar, lo que termine a partir de ahora irá a la carpeta nueva. Lo ya descargado se queda en{' '}
+                <code>{saved}</code>; si quieres seguir compartiéndolo, añádela en Carpetas compartidas.
+              </p>
             ) : null}
+            <FolderPicker
+              open={picking}
+              title="Carpeta de descargas"
+              description="Elige dónde guardar los archivos terminados. Son las carpetas del equipo donde funciona rustmule."
+              start={value}
+              onClose={() => setPicking(false)}
+              onPick={(dir) => {
+                onChange(dir)
+                setPicking(false)
+              }}
+            />
           </>
         )}
       </CardContent>
@@ -168,6 +206,7 @@ function SettingsForm({ view }: { view: SettingsView }) {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<Settings>(view.values)
   const [newDir, setNewDir] = useState('')
+  const [pickingShared, setPickingShared] = useState(false)
 
   const saved = view.values
   const changes = useMemo(() => changedFields(draft, saved), [draft, saved])
@@ -206,12 +245,12 @@ function SettingsForm({ view }: { view: SettingsView }) {
   const upSlotsOk = draft.uploadSlots >= limits.uploadSlots[0] && draft.uploadSlots <= limits.uploadSlots[1]
   const valid = portOk && connOk && sessOk && nickOk && upLimitOk && upSlotsOk
 
-  const addDir = () => {
-    const d = newDir.trim()
+  const addDir = (raw: string) => {
+    const d = raw.trim()
     if (!d) return
     // Absolute: /shared/musica (Docker, Linux) or C:\Música (Windows).
     if (!d.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(d) && !d.startsWith('\\\\')) {
-      toast.error('Usa una ruta completa, por ejemplo /shared/musica o C:\\Música')
+      toast.error('Usa una ruta completa, o pulsa «Elegir carpeta» para buscarla')
       return
     }
     if (!draft.sharedDirs.includes(d)) set('sharedDirs', [...draft.sharedDirs, d])
@@ -222,7 +261,7 @@ function SettingsForm({ view }: { view: SettingsView }) {
     <div className="space-y-6 p-4 pb-24 md:p-6 md:pb-24">
       <PageHeader
         title="Configuración"
-        description="Ajustes habituales. Los marcados con candado los fija la instalación (por ejemplo, docker-compose.yml) y no se pueden cambiar desde aquí."
+        description="Ajustes habituales. Los marcados con candado los fija la instalación (docker-compose.yml, rustmule.env o la app del móvil) y no se pueden cambiar desde aquí."
       />
 
       <Card>
@@ -255,7 +294,12 @@ function SettingsForm({ view }: { view: SettingsView }) {
         </CardContent>
       </Card>
 
-      <DownloadsFolderCard incomingDir={fixed.incomingDir} />
+      <DownloadsFolderCard
+        value={draft.incomingDir}
+        saved={saved.incomingDir}
+        locked={locked('incomingDir')}
+        onChange={(d) => set('incomingDir', d)}
+      />
       <LinksCard />
 
       <Card>
@@ -467,10 +511,9 @@ function SettingsForm({ view }: { view: SettingsView }) {
         <CardHeader>
           <CardTitle>Carpetas compartidas</CardTitle>
           <CardDescription>
-            La carpeta de descargas completas (<code className="text-xs">{fixed.incomingDir}</code>) siempre se incluye.
-            Para añadir otra, móntala antes en docker-compose.yml (por ejemplo{' '}
-            <code className="text-xs">- D:/Musica:/shared/musica:ro</code>) y escribe aquí su ruta dentro del
-            contenedor.
+            La carpeta de descargas (<code className="text-xs">{draft.incomingDir}</code>) siempre se incluye. Para
+            compartir otra, pulsa «Elegir carpeta». Con Docker, móntala antes en docker-compose.yml (por ejemplo{' '}
+            <code className="text-xs">- D:/Musica:/shared/musica:ro</code>).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -500,24 +543,44 @@ function SettingsForm({ view }: { view: SettingsView }) {
               ))}
             </ul>
           )}
-          <form
-            className="flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              addDir()
-            }}
-          >
-            <Input
-              value={newDir}
-              onChange={(e) => setNewDir(e.target.value)}
-              placeholder="/shared/musica"
-              className="max-w-sm font-mono text-xs"
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setPickingShared(true)}
               disabled={locked('sharedDirs') || draft.sharedDirs.length >= limits.maxSharedDirs}
-            />
-            <Button type="submit" variant="outline" disabled={locked('sharedDirs') || !newDir.trim()}>
-              <FolderPlus /> Añadir
+            >
+              <FolderSearch /> Elegir carpeta
             </Button>
-          </form>
+            <form
+              className="flex min-w-0 flex-1 gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                addDir(newDir)
+              }}
+            >
+              <Input
+                value={newDir}
+                onChange={(e) => setNewDir(e.target.value)}
+                placeholder="o escribe la ruta"
+                aria-label="Ruta de la carpeta que compartir"
+                className="max-w-sm font-mono text-xs"
+                disabled={locked('sharedDirs') || draft.sharedDirs.length >= limits.maxSharedDirs}
+              />
+              <Button type="submit" variant="outline" disabled={locked('sharedDirs') || !newDir.trim()}>
+                <FolderPlus /> Añadir
+              </Button>
+            </form>
+          </div>
+          <FolderPicker
+            open={pickingShared}
+            title="Compartir una carpeta"
+            description="Todo lo que haya dentro se compartirá con los demás. Son las carpetas del equipo donde funciona rustmule."
+            onClose={() => setPickingShared(false)}
+            onPick={(dir) => {
+              addDir(dir)
+              setPickingShared(false)
+            }}
+          />
           <p className="text-muted-foreground text-xs">
             Por seguridad no se aceptan carpetas del sistema ni las que contengan la configuración o los temporales.
           </p>
@@ -527,14 +590,12 @@ function SettingsForm({ view }: { view: SettingsView }) {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Lock className="size-4" /> Fijado por Docker
+            <Lock className="size-4" /> Carpetas de rustmule
           </CardTitle>
-          <CardDescription>Se cambia en docker-compose.yml y reiniciando el contenedor.</CardDescription>
+          <CardDescription>Las fija la instalación. No se cambian desde aquí.</CardDescription>
         </CardHeader>
         <CardContent>
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
-            <dt className="text-muted-foreground">Descargas completas</dt>
-            <dd className="font-mono text-xs break-all">{fixed.incomingDir}</dd>
             <dt className="text-muted-foreground">Temporales</dt>
             <dd className="font-mono text-xs break-all">{fixed.tempDir}</dd>
             <dt className="text-muted-foreground">Configuración</dt>
@@ -574,11 +635,11 @@ function LockBadge() {
     <Tooltip>
       <TooltipTrigger asChild>
         <Badge variant="outline" className="text-muted-foreground">
-          <Lock /> Docker
+          <Lock /> Fijado
         </Badge>
       </TooltipTrigger>
       <TooltipContent className="max-w-64">
-        Fijado por una variable de entorno en docker-compose.yml. Quítala allí para gestionarlo desde esta página.
+        Lo fija una variable de entorno (en docker-compose.yml, en rustmule.env o la app del móvil). Quítala allí para gestionarlo desde esta página.
       </TooltipContent>
     </Tooltip>
   )
@@ -587,7 +648,7 @@ function LockBadge() {
 function LockedNote() {
   return (
     <p className="text-muted-foreground flex items-center gap-2 text-sm">
-      <LockBadge /> Esta lista la fija docker-compose.yml.
+      <LockBadge /> Esta lista la fija una variable de entorno.
     </p>
   )
 }
