@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { SortableHead } from '@/components/sortable-head'
 import { EmptyState, PageHeader } from '@/components/page'
 import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
 import { forEach, useSelection } from '@/lib/selection'
@@ -29,6 +30,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { api, type BanInfo } from '@/lib/api'
+import { useSort } from '@/lib/sort'
 import { useLive } from '@/lib/events'
 import { formatNumber } from '@/lib/format'
 import { toastError } from '@/lib/mutations'
@@ -52,6 +54,12 @@ export function SecurityPage() {
   const conn = status?.connection
   const bans = useMemo(() => sec.data?.bans ?? [], [sec.data])
   const sel = useSelection(bans, byIp)
+  const { sorted: sortedBans, sort, toggle } = useSort(
+    'baneos',
+    bans,
+    { ip: (b) => b.ip.split('.').map((n) => n.padStart(3, '0')).join('.'), reason: (b) => b.reason, until: (b) => b.until },
+    { key: 'until', desc: true },
+  )
   const unbanMany = useMutation({
     mutationFn: (ips: string[]) => forEach(ips, (ip) => api.unban(ip)),
     onSuccess: (r) => {
@@ -221,14 +229,14 @@ export function SecurityPage() {
                     <TableHead className="w-0 pl-4">
                       <SelectAll sel={sel} />
                     </TableHead>
-                    <TableHead>IP</TableHead>
-                    <TableHead>Motivo</TableHead>
-                    <TableHead>Hasta</TableHead>
+                    <SortableHead column="ip" sort={sort} onSort={toggle}>IP</SortableHead>
+                    <SortableHead column="reason" sort={sort} onSort={toggle}>Motivo</SortableHead>
+                    <SortableHead column="until" sort={sort} onSort={toggle}>Hasta</SortableHead>
                     <TableHead className="w-0 pr-4" />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {s.bans.map((b) => (
+                  {sortedBans.map((b) => (
                     <TableRow key={b.ip} data-state={sel.isSelected(b.ip) ? 'selected' : undefined}>
                       <TableCell className="pl-4">
                         <Checkbox

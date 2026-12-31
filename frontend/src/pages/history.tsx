@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { CommentButton, CommentsDialog, RatingBadge, type CommentTarget } from '@/components/comments'
 import { ProgramWarning } from '@/components/open-file'
 import { onRowDoubleClick, useFileOpener } from '@/lib/open-file'
+import { SortableHead } from '@/components/sortable-head'
 import { EmptyState, PageHeader } from '@/components/page'
 import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
 import { useSelection } from '@/lib/selection'
@@ -22,6 +23,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api, type HistoryEntry } from '@/lib/api'
+import { useSort } from '@/lib/sort'
 import { formatBytes, formatTime } from '@/lib/format'
 import { copyText, toastError } from '@/lib/mutations'
 
@@ -39,6 +41,12 @@ export function HistoryPage() {
     return (history.data ?? []).filter((h) => !f || h.name.toLowerCase().includes(f))
   }, [history.data, filter])
   const sel = useSelection(list, byHash)
+  const { sorted, sort, toggle } = useSort(
+    'historico',
+    list,
+    { name: (h) => h.name, size: (h) => h.size, completed: (h) => h.completedAt, rating: (h) => h.myRating || null },
+    null,
+  )
   const opener = useFileOpener()
   const openLabel = opener.target === 'here' ? 'Abrir' : 'Descargar a este dispositivo'
   const total = (history.data ?? []).reduce((s, h) => s + h.size, 0)
@@ -96,15 +104,15 @@ export function HistoryPage() {
                   <TableHead className="w-0 pl-4">
                     <SelectAll sel={sel} />
                   </TableHead>
-                  <TableHead>Nombre</TableHead>
-                  <TableHead className="hidden text-right sm:table-cell">Tamaño</TableHead>
-                  <TableHead className="hidden sm:table-cell">Terminada</TableHead>
-                  <TableHead className="hidden md:table-cell">Tu valoración</TableHead>
+                  <SortableHead column="name" sort={sort} onSort={toggle}>Nombre</SortableHead>
+                  <SortableHead column="size" sort={sort} onSort={toggle} align="right" className="hidden text-right sm:table-cell">Tamaño</SortableHead>
+                  <SortableHead column="completed" sort={sort} onSort={toggle} className="hidden sm:table-cell">Terminada</SortableHead>
+                  <SortableHead column="rating" sort={sort} onSort={toggle} className="hidden md:table-cell">Tu valoración</SortableHead>
                   <TableHead className="w-0 pr-4" />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {list.map((h) => (
+                {sorted.map((h) => (
                   <TableRow
                     key={h.hash}
                     data-state={sel.isSelected(h.hash) ? 'selected' : undefined}
