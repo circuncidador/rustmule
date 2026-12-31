@@ -31,7 +31,7 @@ ENV RUSTMULE_API_ADDR=0.0.0.0:8080 \
 USER mule
 VOLUME ["/data"]
 # 8080: API (keep private) · 34423/tcp: peers (with the VPN, the forwarded port
-# is used instead) · 42336/udp: reserved for Kad
+# is used instead) · 42336/udp: Kad and global search
 EXPOSE 8080 34423/tcp 42336/udp
 STOPSIGNAL SIGTERM
 CMD ["rustmuled"]

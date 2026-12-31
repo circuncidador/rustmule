@@ -3,6 +3,8 @@
 #   cp .env.example .env      # fill in your ProtonVPN WireGuard key
 #   docker compose up -d --build
 #
+# Full guide, with every variable: docs/DOCKER.md
+#
 # How the pieces fit:
 #   - gluetun owns the network. It brings up the VPN, keeps a firewall that
 #     drops everything outside the tunnel (kill switch), and asks ProtonVPN
