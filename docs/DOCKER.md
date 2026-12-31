@@ -323,7 +323,7 @@ cambia mejor qué carpeta de tu equipo se monta en ellas (ver
 | Variable | Por defecto | Efecto |
 |---|---|---|
 | `RUSTMULE_DATA_DIR` | `/data/config` | Configuración y estado: servidores, cola de descargas, histórico, ajustes, nodos de Kad… |
-| `RUSTMULE_INCOMING_DIR` | `/data/downloads/incoming` | Descargas terminadas y verificadas. Siempre se comparte (si compartir está activado) |
+| `RUSTMULE_INCOMING_DIR` | `/data/downloads/incoming` | Descargas terminadas y verificadas. Siempre se comparte (si compartir está activado). Como la imagen la define, en Docker la **Carpeta de descargas** de Configuración sale con candado: cambia el volumen en vez de la ruta |
 | `RUSTMULE_TEMP_DIR` | `/data/downloads/temp` | Descargas a medias. Ponla en el mismo volumen que `incoming`: así, al terminar, el fichero se mueve al instante en vez de copiarse |
 
 ### Backend: API y acceso a la web
@@ -429,8 +429,9 @@ En Linux, esa carpeta tiene que ser del usuario 1000 (`sudo chown -R 1000:1000
 ### Carpetas compartidas extra
 
 Para compartir carpetas que ya tienes (música, libros…), móntalas **solo
-lectura** en el backend y añádelas en **Configuración → Carpetas compartidas**
-con su ruta dentro del contenedor (o con `RUSTMULE_SHARED_DIRS`):
+lectura** en el backend y añádelas en **Configuración → Carpetas compartidas →
+Elegir carpeta**, que muestra las carpetas del contenedor (o con
+`RUSTMULE_SHARED_DIRS`):
 
 ```yaml
     volumes:

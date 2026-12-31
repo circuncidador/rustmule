@@ -102,8 +102,8 @@ abierta.
 
 **¿Dónde están mis descargas?** En la carpeta **Descargas** que hay *dentro*
 de la carpeta **rustmule**. Para abrir una, haz **doble clic** sobre ella en
-**Transferencias** o en **Histórico** (o pulsa **Configuración → Abrir
-carpeta**).
+**Transferencias** o en **Histórico** (o pulsa **Configuración → Abrir**).
+Puedes cambiarla en **Configuración → Elegir carpeta**.
 
 **La próxima vez**, solo tienes que repetir el paso 3. Para tenerlo más a
 mano: clic derecho en **rustmule.exe** → **Mostrar más opciones** → **Enviar
@@ -212,6 +212,21 @@ Consejos:
   subes en **Configuración**.
 
 ## Preguntas frecuentes
+
+**¿Puedo guardar las descargas en otro sitio, o compartir más carpetas?** Sí.
+En **Configuración**, pulsa **Elegir carpeta** en «Carpeta de descargas» o en
+«Carpetas compartidas», entra en la carpeta que quieras, pulsa **Elegir esta
+carpeta** y después **Guardar**. No hace falta saber cómo se llama. Lo que ya
+habías descargado se queda donde estaba. Si lo instalaste con el instalador y
+te dice que no puede escribir en esa carpeta, elige una de otro disco o que no
+esté dentro de tu carpeta de usuario.
+
+**¿Por qué sale un archivo en rojo al buscar?** Porque ya lo descargaste: está
+en el **Histórico**. Así no lo bajas dos veces.
+
+**¿Puedo ordenar las listas?** Sí: pulsa el título de una columna (Nombre,
+Tamaño, Fuentes…). Otro clic le da la vuelta. rustmule recuerda cómo dejaste
+ordenada cada lista.
 
 **¿Es seguro?** rustmule solo escribe en sus propias carpetas, comprueba cada
 trozo de lo que descarga y cifra siempre sus conexiones. Aun así, **ten
