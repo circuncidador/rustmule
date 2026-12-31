@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/circuncidador/rustmule/compare/v0.7.0...v0.7.1) (2026-12-31)
+
+
+### Correcciones
+
+* compilar en Windows sin código unsafe ([54784aa](https://github.com/circuncidador/rustmule/commit/54784aa17d36b6634ed78a1a84a4af94209dca8c))
+
 ## [0.7.0](https://github.com/circuncidador/rustmule/compare/v0.6.0...v0.7.0) (2026-12-31)
 
 
