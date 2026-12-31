@@ -222,7 +222,9 @@ como **servicio de Windows**:
   `rustmule.log` (empieza de nuevo pasados 5 MB).
 - La carpeta de descargas se elige en el asistente (por defecto
   `C:\Users\Public\Downloads\rustmule`) y se recuerda en la siguiente
-  instalación. Sin asistente: `/VERYSILENT /DESCARGAS="D:\Descargas"`.
+  instalación. Sin asistente: `/VERYSILENT /DESCARGAS="D:\Descargas"`. Es solo
+  la de partida: se puede cambiar en Configuración, y entonces manda la de la
+  web (salvo que la fijes en `rustmule.env`).
 - **Actualizar** es instalar encima: el instalador para el servicio, cambia
   los ficheros, ejecuta `rustmule.exe service install` (que crea el servicio
   o actualiza el que hay) y lo vuelve a arrancar.
@@ -528,7 +530,8 @@ la opción de eMule. Desactivada por defecto.
 
 La página **Configuración** de la web cubre lo habitual: nick, conectar al
 arrancar, puerto, límites de conexiones, ofuscación, identidad, anunciar
-compartidos y carpetas compartidas. Se guarda en `data/config/settings.json`.
+compartidos, carpeta de descargas y carpetas compartidas. Se guarda en
+`data/config/settings.json`.
 
 Cada variable `RUSTMULE_*` que pongas en `docker-compose.yml` **gana y bloquea**
 ese ajuste en la web (sale con un candado). Así la política de seguridad del
@@ -536,9 +539,26 @@ compose (ofuscación obligatoria, túnel VPN, puerto de la VPN) no se puede
 rebajar desde el navegador. Para gestionar un ajuste desde la web, quita su
 variable del compose.
 
-Las carpetas compartidas extra tienen que estar montadas en el contenedor. No
-se aceptan carpetas del sistema ni ninguna que contenga la configuración o los
-temporales.
+**Carpetas.** La de descargas y las compartidas se eligen con **Elegir
+carpeta**, que abre un explorador de las carpetas del equipo (o contenedor)
+donde funciona rustmule (`GET /api/folders`): el navegador no puede dar la ruta
+real de una carpeta, y rustmule puede estar en otro sitio. Solo lista nombres de
+carpetas, sin las ocultas ni las del sistema, y como el resto de la API solo
+responde a la red local y pide la contraseña si la hay.
+
+- No se aceptan carpetas del sistema (`/etc`, `C:\Windows`, `C:\Program Files`,
+  la raíz de un disco…) ni ninguna que contenga la configuración o los
+  temporales, o esté dentro de ellas.
+- La de descargas, además, tiene que admitir escritura: se prueba al guardar.
+  Instalado como servicio de Windows, rustmule corre como *Servicio local*, que
+  no puede escribir en tu carpeta de usuario.
+- Cambiarla se aplica al momento: lo que termine después va a la nueva y lo ya
+  descargado se queda en la anterior (añádela a las compartidas si quieres
+  seguir compartiéndolo). Si al arrancar la carpeta guardada no existe (un disco
+  quitado), se usa la de siempre sin perder el resto de ajustes.
+- `RUSTMULE_INCOMING_DIR` la fija con candado. La imagen de Docker y la app de
+  Android la definen; con Docker, las carpetas tienen que estar montadas en el
+  contenedor.
 
 ### Red Kad
 
@@ -656,7 +676,7 @@ más detalle y ejemplos, está en
 | `RUSTMULE_DESKTOP` | `true` en Windows | Modo escritorio: carpetas junto al programa, API en `127.0.0.1:18080`, abre el navegador |
 | `RUSTMULE_NO_BROWSER` | `false` | En modo escritorio, no abrir el navegador |
 | `RUSTMULE_DATA_DIR` | `/data/config` | Estado persistente |
-| `RUSTMULE_INCOMING_DIR` | `/data/downloads/incoming` | Descargas completas |
+| `RUSTMULE_INCOMING_DIR` | `/data/downloads/incoming` | Descargas completas. Si se define, bloquea la carpeta de descargas en Configuración |
 | `RUSTMULE_TEMP_DIR` | `/data/downloads/temp` | Descargas en curso |
 | `RUSTMULE_SHARED_DIRS` | — | Carpetas extra compartidas, separadas por comas |
 | `RUSTMULE_SERVERS` | — | Servidores iniciales `host:puerto`, separados por comas |
@@ -707,6 +727,7 @@ de una red privada o de Tailscale.
 | POST | `/folder/open` | Abrir la carpeta de descargas (ídem) |
 | POST | `/files/{hash}/ticket` | `{action: "open"\|"reveal"}`: vale de un solo uso para `rustmule-abrir.exe` (solo instalado como servicio, desde el propio equipo; `GET /client` da `openWithHelper`) |
 | POST | `/folder/ticket` | Vale para abrir la carpeta de descargas |
+| GET | `/folders?path=…` | Subcarpetas de `path` (`{path, parent, folders: [{name, path}], truncated}`); sin `path`, los discos y carpetas de partida. Para «Elegir carpeta» |
 | GET | `/open-ticket/{vale}` | Lo canjea `rustmule-abrir.exe`: `{action, path}`. Solo desde el propio equipo y sin contraseña (el vale es la prueba) |
 | POST | `/link-handler` | `{enabled}`: registrar o quitar rustmule como programa de los enlaces `ed2k://` (Windows, desde el propio ordenador; `GET /client` da `linkHandler`) |
 | POST | `/downloads/{hash}/pause` · `/resume` | Pausar · reanudar |
