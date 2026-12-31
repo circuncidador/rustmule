@@ -108,6 +108,7 @@ fn meta_name(hash: &FileHash) -> String {
 }
 
 fn private_file() -> OpenOptions {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut o = OpenOptions::new();
     #[cfg(unix)]
     {

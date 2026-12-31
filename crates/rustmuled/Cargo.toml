@@ -28,7 +28,6 @@ tracing-subscriber.workspace = true
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 windows-service = "0.8"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 # Android has no system certificate store a plain process can read.
 [target.'cfg(target_os = "android")'.dependencies]

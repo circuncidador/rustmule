@@ -1480,7 +1480,6 @@ dependencies = [
  "tracing-subscriber",
  "webpki-root-certs",
  "windows-service",
- "windows-sys 0.61.2",
  "winreg",
 ]
 

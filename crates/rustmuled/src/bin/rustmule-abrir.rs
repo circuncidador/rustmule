@@ -146,28 +146,30 @@ fn reveal(path: &Path) -> Result<(), String> {
     }
 }
 
+/// A warning window. The project forbids `unsafe` code, so instead of
+/// calling the Windows API it asks PowerShell, without a console window. The
+/// text goes in an environment variable, never inside the command, so
+/// nothing in it can run as code.
 fn show_error(msg: &str) {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
-        let wide = |s: &str| {
-            s.encode_utf16()
-                .chain(std::iter::once(0))
-                .collect::<Vec<u16>>()
-        };
-        let (text, title) = (wide(msg), wide("rustmule"));
-        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the
-        // call; no owner window.
-        unsafe {
-            MessageBoxW(
-                std::ptr::null_mut(),
-                text.as_ptr(),
-                title.as_ptr(),
-                MB_OK | MB_ICONWARNING,
-            );
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let shown = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Add-Type -AssemblyName PresentationFramework; \
+                 [void][System.Windows.MessageBox]::Show($env:RUSTMULE_ABRIR_MENSAJE, 'rustmule', 'OK', 'Warning')",
+            ])
+            .env("RUSTMULE_ABRIR_MENSAJE", msg)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if shown.is_ok() {
+            return;
         }
     }
-    #[cfg(not(windows))]
     eprintln!("rustmule-abrir: {msg}");
 }
 
