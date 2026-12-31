@@ -99,6 +99,8 @@ export interface SearchEntry {
   comments: number
   link: string
   known: boolean
+  /** In the history: downloaded before. */
+  downloaded?: boolean
 }
 
 export interface SearchInfo {
@@ -265,6 +267,7 @@ export interface Settings {
   uploadLimitKbps: number
   uploadSlots: number
   sharedDirs: string[]
+  incomingDir: string
   maxPeerConnections: number
   maxSessionsPerFile: number
   auditLog: boolean
@@ -291,6 +294,20 @@ export interface LogPage {
 }
 
 export type SettingKey = keyof Settings
+
+export interface FolderEntry {
+  name: string
+  path: string
+}
+
+export interface FolderList {
+  /** null: the starting places (disks, mounted folders). */
+  path: string | null
+  /** null at the top: back to the starting places. */
+  parent: string | null
+  folders: FolderEntry[]
+  truncated: boolean
+}
 
 export interface SettingsView {
   values: Settings
@@ -459,6 +476,9 @@ export const api = {
 
   security: () => request<SecurityStatus>('GET', '/security'),
   settings: () => request<SettingsView>('GET', '/settings'),
+  /** Folders of the computer where rustmule runs; without a path, where to start. */
+  folders: (path?: string) =>
+    request<FolderList>('GET', path ? `/folders?path=${encodeURIComponent(path)}` : '/folders'),
   updateSettings: (changes: Partial<Settings>) => request<SettingsView>('PUT', '/settings', changes),
   unban: (ip: string) => request<void>('DELETE', `/security/bans/${enc(ip)}`),
 
