@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.0](https://github.com/circuncidador/rustmule/compare/v0.7.1...v0.8.0) (2026-12-31)
+
+
+### Novedades
+
+* carpeta de descargas configurable y explorador de carpetas ([bdc11f4](https://github.com/circuncidador/rustmule/commit/bdc11f473b0cef7bd81e44cd3b98245370d0e583))
+* elegir la carpeta de descargas y las compartidas con un explorador ([0af4a9d](https://github.com/circuncidador/rustmule/commit/0af4a9d8f7a918c74b28dff41bf81280ecca40ac))
+* ordenar por columnas y ver en rojo lo ya descargado al buscar ([d14361e](https://github.com/circuncidador/rustmule/commit/d14361ec73d4e86797b62251511be200af785481))
+
+
+### Documentación
+
+* elegir carpetas, ordenar listas y ya bajados en rojo ([56c934e](https://github.com/circuncidador/rustmule/commit/56c934e25a65a24819c41f06d0c2202dffa123b8))
+* guía completa de rustmule en Docker ([75f1843](https://github.com/circuncidador/rustmule/commit/75f18430deef8f292accbcc42a3662f2ba09b195))
+
 ## [0.7.1](https://github.com/circuncidador/rustmule/compare/v0.7.0...v0.7.1) (2026-12-31)
 
 
