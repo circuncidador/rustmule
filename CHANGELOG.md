@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.7.0](https://github.com/circuncidador/rustmule/compare/v0.6.0...v0.7.0) (2026-12-31)
+
+
+### Novedades
+
+* abrir las descargas con rustmule-abrir.exe en modo servicio ([de7628e](https://github.com/circuncidador/rustmule/commit/de7628e5ccd55e46ce8418796225b47cf9df3bb8))
+* abrir los puertos en el router con UPnP ([8148d7b](https://github.com/circuncidador/rustmule/commit/8148d7b7a640540474ee44f1ad96ec55cbf6a00f))
+* instalador de Windows con rustmule como servicio ([046f166](https://github.com/circuncidador/rustmule/commit/046f166ac04a8e09753058d23355bf294cf4f704))
+* opción UPnP en Configuración y su estado en Seguridad ([f450164](https://github.com/circuncidador/rustmule/commit/f450164431312b0bcaab52464f6056f033d1e959))
+* rustmule como servicio de Windows y rustmule-abrir.exe ([f5355b0](https://github.com/circuncidador/rustmule/commit/f5355b0152519bdc314d49844208e3bcc63beca8))
+
+
+### Correcciones
+
+* arranque de la app Android como en 0.4.0 e informe de fallos ([f1fd814](https://github.com/circuncidador/rustmule/commit/f1fd8143f61635b0428f1e76214e1d8fcbc65ec2))
+* barra de progreso que avanza en Transferencias ([726bf6e](https://github.com/circuncidador/rustmule/commit/726bf6e505977c53d7a6659f0c375d58d6770e5e))
+* la barra de partes se rellena según llegan los datos ([4aa0710](https://github.com/circuncidador/rustmule/commit/4aa07100044fce5c00c95ddcab8795227d952f7a))
+
+
+### Documentación
+
+* abrir los puertos con UPnP ([269cd52](https://github.com/circuncidador/rustmule/commit/269cd52dbab1a760629cd612df7b386481826326))
+* instalador de Windows con servicio ([a36b217](https://github.com/circuncidador/rustmule/commit/a36b217dd954cd2d0a58f5e339cb5d134a0ed3d3))
+* qué hacer si la app de Android se cierra ([8acf594](https://github.com/circuncidador/rustmule/commit/8acf5940072535ab93655e23ed9d23cedc7dbdfc))
+* UPnP en el índice de AVANZADO ([0ea7285](https://github.com/circuncidador/rustmule/commit/0ea728562f142f774ce29dfe18fdeae1600ba523))
+
 ## [0.6.0](https://github.com/circuncidador/rustmule/compare/v0.5.0...v0.6.0) (2026-12-28)
 
 
