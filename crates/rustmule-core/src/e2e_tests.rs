@@ -548,6 +548,20 @@ async fn obfuscated_login_and_search() {
         engine.search_info(search_id).unwrap().results[0].sources,
         42
     );
+    // Not downloaded before; once it is in the history, the result says so
+    // (the web shows it in red).
+    assert!(!engine.search_info(search_id).unwrap().results[0].downloaded);
+    engine.add_history_for_test(crate::model::HistoryEntry {
+        hash: FileHash([0xAB; 16]),
+        name: "debian-13.iso".into(),
+        size: 700_000_000,
+        added_at: 0,
+        completed_at: 0,
+        link: String::new(),
+        my_rating: 0,
+        comments: 0,
+    });
+    assert!(engine.search_info(search_id).unwrap().results[0].downloaded);
 
     // The UDP probe taught us the obfuscation port.
     assert_eq!(engine.servers()[0].obfuscation_port, Some(port));

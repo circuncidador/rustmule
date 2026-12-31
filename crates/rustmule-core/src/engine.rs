@@ -142,7 +142,16 @@ impl Engine {
         }
         // Settings saved from the UI, except what the environment locks.
         if let Some(saved) = persist::load::<SettingsUpdate>(&config.data_dir, SETTINGS_FILE) {
-            match saved.without_locked(&config).validate(&config) {
+            let mut saved = saved.without_locked(&config);
+            // A downloads folder that is gone (an unplugged disk) falls back
+            // to the default instead of discarding every other setting.
+            if let Some(d) = saved.incoming_dir.take() {
+                match crate::settings::validate_incoming_dir(&d, &config) {
+                    Ok(d) => saved.incoming_dir = Some(d),
+                    Err(e) => tracing::warn!(error = %e, "using the default downloads folder"),
+                }
+            }
+            match saved.validate(&config) {
                 Ok(u) => u.apply(&mut config),
                 Err(e) => tracing::warn!(error = %e, "ignoring invalid settings.json"),
             }
@@ -1358,9 +1367,12 @@ impl Engine {
     pub fn search_info(&self, id: u32) -> Option<SearchInfo> {
         let st = self.state();
         let known = known_hashes(&st);
+        let downloaded: std::collections::HashSet<FileHash> =
+            st.history.iter().map(|h| h.hash).collect();
         st.searches.get(&id).cloned().map(|mut s| {
             for r in &mut s.results {
                 r.known = known.contains(&r.hash);
+                r.downloaded = downloaded.contains(&r.hash);
                 r.comments = self.inner.notes.remote_count(&r.hash);
             }
             s
@@ -1483,6 +1495,12 @@ impl Engine {
             })?;
         let path = self.config().incoming_dir.join(&name);
         Ok(CompletedFile { name, path, file })
+    }
+
+    /// Tests: puts an entry in the history as if it had been downloaded.
+    #[cfg(test)]
+    pub(crate) fn add_history_for_test(&self, entry: HistoryEntry) {
+        self.state().history.push(entry);
     }
 
     /// Removes entries from the history (the files are not touched). Returns
@@ -2020,14 +2038,23 @@ impl Engine {
                     .to_owned()
             } else {
                 format!(
-                    "«{f}» está fijado en docker-compose.yml; quita esa variable para \
-                     gestionarlo desde aquí"
+                    "«{f}» lo fija una variable de entorno (docker-compose.yml, rustmule.env o \
+                     la app); quítala para gestionarlo desde aquí"
                 )
             }));
         }
         let update = update
             .validate(&before)
             .map_err(EngineError::InvalidInput)?;
+        // Open the new downloads folder first: if that fails, nothing changes.
+        let new_incoming = match &update.incoming_dir {
+            Some(d) if std::path::Path::new(d) != before.incoming_dir => Some(
+                crate::storage::Storage::open_incoming(std::path::Path::new(d)).map_err(|e| {
+                    EngineError::InvalidInput(format!("no se puede usar «{d}»: {e}"))
+                })?,
+            ),
+            _ => None,
+        };
         let after = {
             let mut c = self
                 .inner
@@ -2045,6 +2072,17 @@ impl Engine {
         persist::save_in_background(&after.data_dir, SETTINGS_FILE, merged);
 
         // Live effects.
+        if let Some(dir) = new_incoming {
+            self.inner.downloads.storage.set_incoming(dir);
+            self.log(
+                "info",
+                format!(
+                    "downloads folder is now {}; files already downloaded stay in {}",
+                    after.incoming_dir.display(),
+                    before.incoming_dir.display()
+                ),
+            );
+        }
         if after.max_sessions_per_file != before.max_sessions_per_file {
             self.inner
                 .downloads
@@ -2077,7 +2115,10 @@ impl Engine {
                 .throttle
                 .set_kbps(after.upload_limit_kbps);
         }
-        if after.shared_dirs != before.shared_dirs || after.share_files != before.share_files {
+        if after.shared_dirs != before.shared_dirs
+            || after.share_files != before.share_files
+            || after.incoming_dir != before.incoming_dir
+        {
             // Rescanning also re-announces the list (or an empty one).
             self.rescan_shared();
         }
@@ -2446,6 +2487,7 @@ fn merge_results(search: &mut SearchInfo, results: Vec<SearchResult>) {
             comments: 0,
             link,
             known: false,
+            downloaded: false,
         });
     }
     search.results.sort_by_key(|r| std::cmp::Reverse(r.sources));
@@ -2579,6 +2621,60 @@ mod tests {
         assert_eq!(engine.servers().len(), 1);
         engine.remove_server(&s.id).unwrap();
         assert!(engine.servers().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn downloads_folder_changes_live_and_survives_a_missing_disk() {
+        let dir = temp_dir("incoming-live");
+        let new = dir.join("otra carpeta");
+        std::fs::create_dir_all(&new).unwrap();
+        let engine = Engine::start(test_config(&dir)).await.unwrap();
+        let view = engine
+            .update_settings(SettingsUpdate {
+                incoming_dir: Some(new.display().to_string()),
+                nickname: Some("pepe".into()),
+                ..SettingsUpdate::default()
+            })
+            .unwrap();
+        let canon = new.canonicalize().unwrap();
+        assert_eq!(view.values.incoming_dir, canon.display().to_string());
+
+        // The next finished download lands in the new folder, no restart.
+        let hash: FileHash = "A448017AAF21D8525FC10AE87AA6729D".parse().unwrap();
+        let storage = &engine.inner.downloads.storage;
+        drop(storage.open_part(&hash, 3).unwrap());
+        let name = storage.finalize(&hash, "hola.txt").unwrap();
+        assert!(canon.join(&name).is_file());
+        assert!(!dir.join("incoming").join(&name).exists());
+        drop(engine);
+
+        // Saved: used on the next start.
+        let engine = Engine::start(test_config(&dir)).await.unwrap();
+        assert_eq!(engine.incoming_dir(), canon);
+        drop(engine);
+
+        // The disk is gone: back to the default, the other settings kept.
+        std::fs::remove_dir_all(&new).unwrap();
+        let engine = Engine::start(test_config(&dir)).await.unwrap();
+        assert_eq!(engine.incoming_dir(), dir.join("incoming"));
+        assert_eq!(engine.settings().values.nickname, "pepe");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_locked_downloads_folder_cannot_be_changed() {
+        let dir = temp_dir("incoming-locked");
+        let mut config = test_config(&dir);
+        config.locked.insert("incomingDir");
+        let engine = Engine::start(config).await.unwrap();
+        let err = engine
+            .update_settings(SettingsUpdate {
+                incoming_dir: Some(dir.display().to_string()),
+                ..SettingsUpdate::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, EngineError::InvalidInput(_)));
+        assert_eq!(engine.incoming_dir(), dir.join("incoming"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

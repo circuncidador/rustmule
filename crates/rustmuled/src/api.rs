@@ -81,6 +81,7 @@ pub(crate) fn router(
         .route("/uploads", get(uploads))
         .route("/security", get(security))
         .route("/settings", get(settings).put(update_settings))
+        .route("/folders", get(crate::folders::list))
         .route("/security/bans/{ip}", delete(unban))
         .route("/logs", get(logs))
         .route("/logs/download", get(download_logs))

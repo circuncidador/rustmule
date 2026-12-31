@@ -58,6 +58,8 @@ pub struct Settings {
     pub upload_slots: usize,
     /// Extra shared folders.
     pub shared_dirs: Vec<String>,
+    /// Finished downloads.
+    pub incoming_dir: String,
     /// Outgoing peer connections.
     pub max_peer_connections: usize,
     /// Sessions per download.
@@ -109,6 +111,9 @@ pub struct SettingsUpdate {
     /// Extra shared folders.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_dirs: Option<Vec<String>>,
+    /// Finished downloads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incoming_dir: Option<String>,
     /// Outgoing peer connections.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_peer_connections: Option<usize>,
@@ -197,6 +202,7 @@ impl Settings {
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect(),
+            incoming_dir: c.incoming_dir.display().to_string(),
             max_peer_connections: c.max_peer_connections,
             max_sessions_per_file: c.max_sessions_per_file,
             audit_log: c.audit_log,
@@ -225,6 +231,7 @@ impl SettingsUpdate {
         push(self.upload_limit_kbps.is_some(), "uploadLimitKbps");
         push(self.upload_slots.is_some(), "uploadSlots");
         push(self.shared_dirs.is_some(), "sharedDirs");
+        push(self.incoming_dir.is_some(), "incomingDir");
         push(self.max_peer_connections.is_some(), "maxPeerConnections");
         push(self.max_sessions_per_file.is_some(), "maxSessionsPerFile");
         push(self.audit_log.is_some(), "auditLog");
@@ -263,6 +270,9 @@ impl SettingsUpdate {
         }
         if l("sharedDirs") {
             self.shared_dirs = None;
+        }
+        if l("incomingDir") {
+            self.incoming_dir = None;
         }
         if l("maxPeerConnections") {
             self.max_peer_connections = None;
@@ -350,6 +360,9 @@ impl SettingsUpdate {
             }
             self.shared_dirs = Some(out);
         }
+        if let Some(d) = &self.incoming_dir {
+            self.incoming_dir = Some(validate_incoming_dir(d, cfg)?);
+        }
         Ok(self)
     }
 
@@ -381,6 +394,9 @@ impl SettingsUpdate {
         }
         if let Some(v) = &self.shared_dirs {
             cfg.shared_dirs = v.iter().map(PathBuf::from).collect();
+        }
+        if let Some(v) = &self.incoming_dir {
+            cfg.incoming_dir = PathBuf::from(v);
         }
         if let Some(v) = self.max_peer_connections {
             cfg.max_peer_connections = v;
@@ -415,6 +431,7 @@ impl SettingsUpdate {
             upload_limit_kbps: self.upload_limit_kbps.or(base.upload_limit_kbps),
             upload_slots: self.upload_slots.or(base.upload_slots),
             shared_dirs: self.shared_dirs.or(base.shared_dirs),
+            incoming_dir: self.incoming_dir.or(base.incoming_dir),
             max_peer_connections: self.max_peer_connections.or(base.max_peer_connections),
             max_sessions_per_file: self.max_sessions_per_file.or(base.max_sessions_per_file),
             audit_log: self.audit_log.or(base.audit_log),
@@ -425,40 +442,126 @@ impl SettingsUpdate {
     }
 }
 
-/// A shared folder must exist, be a directory, not be a system location, and
-/// must not contain (or be inside) the data or temp folders: sharing those
-/// would expose settings or half-downloaded files.
-fn validate_shared_dir(raw: &str, cfg: &Config) -> Result<String, String> {
-    let raw = raw.trim();
+/// Without Windows' `\\?\` prefix, which `canonicalize` adds there: the
+/// same folder, written the way people know it.
+#[must_use]
+pub fn plain_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// An existing folder, as an absolute canonical path without `\\?\`.
+fn existing_dir(raw: &str) -> Result<PathBuf, String> {
     let path = Path::new(raw);
     if raw.is_empty() || !path.is_absolute() {
         return Err(format!(
-            "«{raw}»: usa una ruta absoluta dentro del contenedor"
+            "«{raw}»: usa una ruta completa (pulsa «Elegir» para buscar la carpeta)"
         ));
     }
     let canon = path.canonicalize().map_err(|_| {
-        format!("«{raw}»: la carpeta no existe (¿la has montado en docker-compose?)")
+        if cfg!(windows) {
+            format!("«{raw}»: la carpeta no existe")
+        } else {
+            format!(
+                "«{raw}»: la carpeta no existe (con Docker, ¿la has montado en docker-compose?)"
+            )
+        }
     })?;
     if !canon.is_dir() {
         return Err(format!("«{raw}» no es una carpeta"));
     }
-    if FORBIDDEN_ROOTS.iter().any(|r| canon == Path::new(r))
+    Ok(plain_path(&canon))
+}
+
+/// System locations: never shared nor used for downloads.
+fn is_system_dir(p: &Path) -> bool {
+    // A whole drive or the root of the file system.
+    if p.parent().is_none() {
+        return true;
+    }
+    if FORBIDDEN_ROOTS.iter().any(|r| p == Path::new(r))
         || ["/proc", "/sys", "/dev", "/etc", "/root", "/boot"]
             .iter()
-            .any(|r| canon.starts_with(r))
+            .any(|r| p.starts_with(r))
     {
-        return Err(format!("«{raw}» es una carpeta del sistema"));
+        return true;
     }
+    if cfg!(windows) {
+        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+        let here = lower(p);
+        return [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+        ]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|v| lower(Path::new(&v)))
+        .any(|sys| here == sys || here.starts_with(&format!("{sys}\\")));
+    }
+    false
+}
+
+/// `canon` must not contain, nor be inside, the data or temp folders:
+/// that would expose settings or half-downloaded files.
+fn clear_of_private_dirs(raw: &str, canon: &Path, cfg: &Config) -> Result<(), String> {
     for (what, p) in [
         ("de configuración", &cfg.data_dir),
         ("temporal", &cfg.temp_dir),
     ] {
-        let p = p.canonicalize().unwrap_or_else(|_| p.clone());
-        if p.starts_with(&canon) || canon.starts_with(&p) {
+        let p = plain_path(&p.canonicalize().unwrap_or_else(|_| p.clone()));
+        if p.starts_with(canon) || canon.starts_with(&p) {
             return Err(format!(
-                "«{raw}» incluye la carpeta {what}; no se puede compartir"
+                "«{raw}» incluye la carpeta {what} de rustmule o está dentro de ella"
             ));
         }
+    }
+    Ok(())
+}
+
+/// A shared folder must exist, be a directory, not be a system location,
+/// and stay clear of the data and temp folders.
+fn validate_shared_dir(raw: &str, cfg: &Config) -> Result<String, String> {
+    let raw = raw.trim();
+    let canon = existing_dir(raw)?;
+    if is_system_dir(&canon) {
+        return Err(format!("«{raw}» es una carpeta del sistema"));
+    }
+    clear_of_private_dirs(raw, &canon, cfg)?;
+    Ok(canon.display().to_string())
+}
+
+/// The downloads folder: like a shared folder (it is shared), and rustmule
+/// must be able to write in it. On Windows the service runs as "Local
+/// Service", which cannot write in, for example, your user folder.
+pub(crate) fn validate_incoming_dir(raw: &str, cfg: &Config) -> Result<String, String> {
+    let raw = raw.trim();
+    let canon = existing_dir(raw)?;
+    if is_system_dir(&canon) {
+        return Err(format!("«{raw}» es una carpeta del sistema"));
+    }
+    clear_of_private_dirs(raw, &canon, cfg)?;
+    let probe = canon.join(".rustmule-prueba-de-escritura");
+    let writable = std::fs::write(&probe, b"").and_then(|()| std::fs::remove_file(&probe));
+    if writable.is_err() {
+        return Err(if cfg!(windows) {
+            format!(
+                "rustmule no puede escribir en «{raw}». Si está instalado como servicio, elige \
+                 una carpeta fuera de tu carpeta de usuario (por ejemplo, en otro disco) o da \
+                 permiso de modificar a «SERVICIO LOCAL» en sus propiedades"
+            )
+        } else {
+            format!(
+                "rustmule no puede escribir en «{raw}» (con Docker, comprueba que es del usuario 1000)"
+            )
+        });
     }
     Ok(canon.display().to_string())
 }
@@ -539,6 +642,75 @@ mod tests {
         ] {
             assert!(bad.validate(&c).is_err());
         }
+    }
+
+    #[test]
+    fn windows_long_path_prefix_is_dropped() {
+        assert_eq!(
+            plain_path(Path::new(r"\\?\F:\Downloads Emule\Incoming")),
+            PathBuf::from(r"F:\Downloads Emule\Incoming")
+        );
+        assert_eq!(
+            plain_path(Path::new(r"\\?\UNC\nas\musica")),
+            PathBuf::from(r"\\nas\musica")
+        );
+        // Anything else is left alone.
+        for p in ["/data/downloads", r"\\?\Volume{1234}\x"] {
+            assert_eq!(plain_path(Path::new(p)), PathBuf::from(p));
+        }
+    }
+
+    #[test]
+    fn downloads_folder_is_checked() {
+        let r = root("incoming");
+        let c = cfg(&r);
+        let music = r.join("music");
+        let ok = SettingsUpdate {
+            incoming_dir: Some(format!("{}/", music.display())),
+            ..Default::default()
+        }
+        .validate(&c)
+        .unwrap();
+        assert_eq!(
+            ok.incoming_dir.as_deref(),
+            Some(&*music.canonicalize().unwrap().display().to_string())
+        );
+        assert!(!music.join(".rustmule-prueba-de-escritura").exists());
+
+        for bad in [
+            "relativa".to_owned(),
+            r.join("no-existe").display().to_string(),
+            "/".to_owned(),
+            "/etc".to_owned(),
+            r.join("config").display().to_string(),
+            r.join("downloads").display().to_string(),
+        ] {
+            let res = SettingsUpdate {
+                incoming_dir: Some(bad.clone()),
+                ..Default::default()
+            }
+            .validate(&c);
+            assert!(res.is_err(), "{bad} should be refused");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = r.join("solo-lectura");
+            std::fs::create_dir_all(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // root can write anywhere: only meaningful as a normal user.
+            if std::fs::write(ro.join("x"), b"").is_err() {
+                let err = SettingsUpdate {
+                    incoming_dir: Some(ro.display().to_string()),
+                    ..Default::default()
+                }
+                .validate(&c)
+                .unwrap_err();
+                assert!(err.contains("no puede escribir"), "{err}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&r);
     }
 
     #[test]

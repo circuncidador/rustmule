@@ -156,6 +156,7 @@ impl Config {
             ("RUSTMULE_UPLOAD_LIMIT", "uploadLimitKbps"),
             ("RUSTMULE_UPLOAD_SLOTS", "uploadSlots"),
             ("RUSTMULE_SHARED_DIRS", "sharedDirs"),
+            ("RUSTMULE_INCOMING_DIR", "incomingDir"),
             ("RUSTMULE_MAX_CONNECTIONS", "maxPeerConnections"),
             ("RUSTMULE_MAX_SESSIONS_PER_FILE", "maxSessionsPerFile"),
             ("RUSTMULE_AUDIT_LOG", "auditLog"),
