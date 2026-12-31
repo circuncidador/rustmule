@@ -31,10 +31,11 @@ const RESERVED_NAMES: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// Handles to the two folders downloads may touch.
+/// Handles to the two folders downloads may touch. The downloads folder
+/// can be changed while running ([`Storage::set_incoming`]).
 pub(crate) struct Storage {
     temp: Dir,
-    incoming: Dir,
+    incoming: std::sync::RwLock<Dir>,
 }
 
 impl std::fmt::Debug for Storage {
@@ -125,8 +126,32 @@ impl Storage {
         std::fs::create_dir_all(incoming)?;
         Ok(Self {
             temp: Dir::open_ambient_dir(temp, ambient_authority())?,
-            incoming: Dir::open_ambient_dir(incoming, ambient_authority())?,
+            incoming: std::sync::RwLock::new(Dir::open_ambient_dir(incoming, ambient_authority())?),
         })
+    }
+
+    /// Opens a new downloads folder. Use it with [`Storage::set_incoming`].
+    pub(crate) fn open_incoming(path: &Path) -> io::Result<Dir> {
+        std::fs::create_dir_all(path)?;
+        Dir::open_ambient_dir(path, ambient_authority())
+    }
+
+    /// From now on, finished downloads go to `dir`. What was already there
+    /// stays in the old folder.
+    pub(crate) fn set_incoming(&self, dir: Dir) {
+        *self
+            .incoming
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
+    }
+
+    /// The current downloads folder. A copy of the handle, so a long copy
+    /// never holds the lock.
+    fn incoming(&self) -> io::Result<Dir> {
+        self.incoming
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .try_clone()
     }
 
     /// Opens the partial file for a download, creating it with `size` bytes
@@ -199,26 +224,24 @@ impl Storage {
             _ => (base.clone(), String::new()),
         };
 
+        let incoming = self.incoming()?;
         for n in 0..1000u32 {
             let candidate = if n == 0 {
                 base.clone()
             } else {
                 format!("{stem} ({n}){ext}")
             };
-            if self.incoming.symlink_metadata(&candidate).is_ok() {
+            if incoming.symlink_metadata(&candidate).is_ok() {
                 continue;
             }
-            match self
-                .temp
-                .rename(part_name(hash), &self.incoming, &candidate)
-            {
+            match self.temp.rename(part_name(hash), &incoming, &candidate) {
                 Ok(()) => {
                     let _ = self.temp.remove_file(meta_name(hash));
                     return Ok(candidate);
                 }
                 // Different file systems (separate Docker volumes): copy.
                 Err(e) if is_cross_device(&e) => {
-                    self.copy_into_incoming(hash, &candidate)?;
+                    self.copy_into(&incoming, hash, &candidate)?;
                     self.remove_part(hash);
                     return Ok(candidate);
                 }
@@ -238,20 +261,21 @@ impl Storage {
                 "not a plain file name",
             ));
         }
-        if !self.incoming.symlink_metadata(name)?.is_file() {
+        let incoming = self.incoming()?;
+        if !incoming.symlink_metadata(name)?.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "not a regular file",
             ));
         }
-        Ok(self.incoming.open(name)?.into_std())
+        Ok(incoming.open(name)?.into_std())
     }
 
-    fn copy_into_incoming(&self, hash: &FileHash, name: &str) -> io::Result<()> {
+    fn copy_into(&self, incoming: &Dir, hash: &FileHash, name: &str) -> io::Result<()> {
         let mut src = self.temp.open(part_name(hash))?;
         let mut opts = private_file();
         opts.write(true).create_new(true);
-        let mut dst = self.incoming.open_with(name, &opts)?;
+        let mut dst = incoming.open_with(name, &opts)?;
         io::copy(&mut src, &mut dst)?;
         dst.sync_all()
     }
@@ -401,7 +425,7 @@ mod tests {
 
         // A symlinked directory inside incoming must not be followed either.
         std::os::unix::fs::symlink(&root, root.join("incoming").join("link")).unwrap();
-        assert!(st.incoming.open("link/outside.txt").is_err());
+        assert!(st.incoming().unwrap().open("link/outside.txt").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

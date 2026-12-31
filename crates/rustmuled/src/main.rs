@@ -6,6 +6,7 @@ mod common;
 mod desktop;
 mod fetch;
 mod files;
+mod folders;
 mod service;
 
 use std::net::SocketAddr;

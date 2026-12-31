@@ -334,6 +334,9 @@ pub struct SearchEntry {
     pub link: String,
     /// True when it is already in the queue or shared.
     pub known: bool,
+    /// True when the history says we downloaded it before.
+    #[serde(default)]
+    pub downloaded: bool,
 }
 
 /// Download state.

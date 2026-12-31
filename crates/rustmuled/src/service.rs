@@ -30,16 +30,36 @@ pub(crate) const LOG_FILE: &str = "rustmule.log";
 /// The log starts over beyond this size.
 pub(crate) const LOG_MAX: u64 = 5 * 1024 * 1024;
 
-/// The service's variables: the user's file over the installer's.
+/// The downloads folder chosen in the installer. It is where rustmule
+/// starts, not a lock: it can be changed from Configuración.
+const INCOMING: &str = "RUSTMULE_INCOMING_DIR";
+
+fn read_env(root: &Path, name: &str) -> Vec<(String, String)> {
+    std::fs::read_to_string(root.join(name))
+        .map(|t| parse_env(&t))
+        .unwrap_or_default()
+}
+
+/// The service's variables: the user's file over the installer's. A
+/// variable fixes its setting; the installer's downloads folder does not
+/// (see [`installer_downloads`]).
 pub(crate) fn vars(root: &Path) -> Vars {
-    let read = |name: &str| {
-        std::fs::read_to_string(root.join(name))
-            .map(|t| parse_env(&t))
-            .unwrap_or_default()
-    };
-    let mut values = read(USER_ENV);
-    values.extend(read(INSTALLER_ENV));
+    let mut values = read_env(root, USER_ENV);
+    values.extend(
+        read_env(root, INSTALLER_ENV)
+            .into_iter()
+            .filter(|(k, _)| k != INCOMING),
+    );
     Vars::with(values)
+}
+
+/// The downloads folder of an installed rustmule unless Configuración or
+/// `rustmule.env` says otherwise: the installer's choice, else the default.
+pub(crate) fn installer_downloads(root: &Path) -> std::path::PathBuf {
+    read_env(root, INSTALLER_ENV)
+        .into_iter()
+        .find(|(k, v)| k == INCOMING && !v.is_empty())
+        .map_or_else(default_downloads, |(_, v)| v.into())
 }
 
 /// Folders of an installed rustmule, for whatever the variables left unset.
@@ -48,8 +68,8 @@ pub(crate) fn apply(config: &mut Config, vars: &Vars, root: &Path) {
     if vars.get("RUSTMULE_DATA_DIR").is_none() {
         config.data_dir.clone_from(&data);
     }
-    if vars.get("RUSTMULE_INCOMING_DIR").is_none() {
-        config.incoming_dir = default_downloads();
+    if vars.get(INCOMING).is_none() {
+        config.incoming_dir = installer_downloads(root);
     }
     if vars.get("RUSTMULE_TEMP_DIR").is_none() {
         config.temp_dir = data.join("temporales");
@@ -163,9 +183,10 @@ mod windows {
         let root = data_root();
         let v = vars(&root);
         grant(&root)?;
-        let downloads = v
-            .get("RUSTMULE_INCOMING_DIR")
-            .map_or_else(super::default_downloads, std::path::PathBuf::from);
+        let downloads = v.get(super::INCOMING).map_or_else(
+            || super::installer_downloads(&root),
+            std::path::PathBuf::from,
+        );
         grant(&downloads)?;
 
         let manager = ServiceManager::local_computer(
@@ -333,15 +354,22 @@ mod tests {
         std::fs::write(root.join(USER_ENV), "RUSTMULE_NICK=mio\n").unwrap();
         let v = vars(&root);
         assert_eq!(v.get("RUSTMULE_NICK").as_deref(), Some("mio"));
-        assert_eq!(
-            v.get("RUSTMULE_INCOMING_DIR").as_deref(),
-            Some(r"D:\Instalador")
-        );
-
-        let mut c = Config::default();
+        // The installer's folder is where it starts, not a lock.
+        assert_eq!(v.get("RUSTMULE_INCOMING_DIR"), None);
+        let mut c = Config::from_vars(|k| v.get(k));
+        assert!(!c.locked.contains("incomingDir"));
         apply(&mut c, &v, &root);
+        assert_eq!(c.incoming_dir, std::path::PathBuf::from(r"D:\Instalador"));
         assert_eq!(c.data_dir, root.join("datos"));
         assert_eq!(c.temp_dir, root.join("datos").join("temporales"));
+
+        // In the user's file it is a lock, as everywhere else.
+        std::fs::write(root.join(USER_ENV), "RUSTMULE_INCOMING_DIR=E:\\Mia\n").unwrap();
+        let v = vars(&root);
+        let mut c = Config::from_vars(|k| v.get(k));
+        assert!(c.locked.contains("incomingDir"));
+        apply(&mut c, &v, &root);
+        assert_eq!(c.incoming_dir, std::path::PathBuf::from(r"E:\Mia"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
