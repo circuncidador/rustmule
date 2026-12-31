@@ -16,8 +16,9 @@ services:
       RUST_LOG: info
     ports:
       # Peer port: forward it on your router too, or you will get LowID.
+      # The guide: docs/DOCKER.md
       - "34423:34423/tcp"
-      # Reserved for Kad / server UDP (not used yet).
+      # Kad and global search (UDP). Opening it on the router is optional.
       - "42336:42336/udp"
       - "127.0.0.1:8080:8080"
     volumes:

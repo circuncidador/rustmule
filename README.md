@@ -30,6 +30,8 @@ No hace falta saber nada de informática. Elige dónde quieres usarlo:
 - [**En un ordenador con Windows**](#en-windows)
 - [**En el móvil (Android)**](#en-el-móvil-android), solo o como mando del
   ordenador
+- [**En un servidor, NAS o Raspberry Pi con Docker**](docs/DOCKER.md), con VPN
+  integrada (para quien ya maneja Docker)
 
 Y después sigue [**Primeros pasos**](#primeros-pasos).
 
@@ -219,7 +221,7 @@ pasaba con eMule. Desconfía de los «vídeos» que terminan en `.exe`.
 **¿Se ve lo que descargo?** Las conexiones van cifradas, pero los demás
 usuarios ven tu dirección de internet, como en eMule. Si quieres ocultarla,
 usa una VPN (por ejemplo, la app de ProtonVPN). La versión para Docker la
-trae integrada (ver [avanzado](docs/AVANZADO.md)).
+trae integrada (ver [rustmule en Docker](docs/DOCKER.md)).
 
 **Pone «LowID». ¿Pasa algo?** Funciona igual, pero algo más despacio, porque
 tu router no deja entrar a otros usuarios. Lo más fácil: ve a
@@ -262,8 +264,9 @@ Se conecta a la red eD2k real, se ha probado contra aMule y tiene una batería
 de tests. Aun así, es un proyecto personal y experimental: si ves algo raro,
 [abre un issue](https://github.com/circuncidador/rustmule/issues).
 
-**¿Sabes de informática?** Docker con VPN y *kill switch*, cómo está hecho,
-seguridad, configuración, API y cómo contribuir están en
+**¿Sabes de informática?** Docker con VPN y *kill switch* tiene su guía en
+[**docs/DOCKER.md**](docs/DOCKER.md); cómo está hecho, seguridad,
+configuración, API y cómo contribuir están en
 [**docs/AVANZADO.md**](docs/AVANZADO.md).
 
 ## Capturas

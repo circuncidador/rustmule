@@ -1,6 +1,6 @@
 # rustmule para usuarios avanzados
 
-Todo lo técnico: Docker con VPN, cómo está hecho, seguridad, configuración,
+Todo lo técnico: Docker con VPN ([guía completa](DOCKER.md)), cómo está hecho, seguridad, configuración,
 API y desarrollo. Si solo quieres usar rustmule en Windows o en el móvil, el
 [README](../README.md) lo explica paso a paso.
 
@@ -153,138 +153,28 @@ Además rustmule reduce lo que se puede saber de ti:
 
 ## Requisitos
 
-- **Docker** con Compose v2: Docker Desktop (Windows/macOS) o Docker Engine
-  (Linux, o dentro de WSL2).
-- **Git**, para clonar el repositorio.
-- Para el modo con VPN (recomendado): una cuenta de **ProtonVPN de pago**, que
-  es la que permite *port forwarding* y, con él, HighID.
-- Para el modo sin VPN: poder redirigir un puerto TCP del router a tu equipo.
-  Tu IP real será visible.
-- Unos 2 GB libres para compilar las imágenes la primera vez, más el espacio
-  de tus descargas.
+Docker tiene su propia guía, completa y paso a paso:
+**[docs/DOCKER.md](DOCKER.md)**. Explica cómo está montado, los requisitos, el
+arranque con VPN y sin ella, WSL2, NAS, acceso desde otros dispositivos,
+mantenimiento, problemas frecuentes y **todas las variables de entorno**, con
+su valor por defecto y su efecto.
 
-Clona el proyecto:
-
-```bash
-git clone https://github.com/circuncidador/rustmule.git
-cd rustmule
-```
+En resumen: Docker con Compose v2 y, para el modo con VPN (recomendado), una
+cuenta **de pago** de ProtonVPN, que es la que permite *port forwarding* y,
+con él, HighID.
 
 ## Arranque rápido con Docker (con VPN)
 
-Necesitas una cuenta de pago de ProtonVPN, que es lo que permite *port
-forwarding* y por tanto HighID.
-
-1. En ProtonVPN → *Downloads* → *WireGuard configuration*, crea una
-   configuración para un servidor P2P con **NAT-PMP (Port Forwarding)**
-   activado y copia el valor de `PrivateKey`.
-2. Copia la plantilla `.env` y pon la clave:
-   ```bash
-   cp .env.example .env
-   # edita .env: PROTONVPN_WIREGUARD_PRIVATE_KEY=...
-   ```
-3. Arranca:
-   ```bash
-   docker compose up -d --build
-   ```
-4. Abre <http://localhost:3000>, importa un `server.met` actualizado en
-   **Servidores** y pulsa **Conectar**. El escudo verde de la cabecera indica
-   que el túnel está activo y la ofuscación es obligatoria.
-
-No hace falta abrir puertos en el router: entra todo por el puerto que asigna
-ProtonVPN, que rustmule sigue automáticamente aunque cambie.
-
-Sin VPN (tu IP será visible): `docker compose -f docker-compose.novpn.yml up -d --build`.
-En ese caso redirige en el router el puerto **34423/TCP** (y 42336/UDP para
-cuando llegue Kad) hacia tu PC.
-
-### En Windows con WSL2
-
-Con la VPN **no hace falta abrir ningún puerto**, ni en el router ni hacia
-WSL2. Gluetun abre el túnel de dentro hacia fuera y los demás clientes entran
-por el puerto que ProtonVPN redirige *dentro de ese túnel*, así que la red NAT
-de WSL2 no interviene. Los puertos que tengas abiertos en el router hacia tu PC
-solo sirven para `docker-compose.novpn.yml`; con la VPN puedes cerrarlos.
-
-1. Instala Docker: Docker Desktop con la integración WSL activada para tu
-   distro, o Docker Engine dentro de WSL.
-2. Trabaja dentro del sistema de ficheros de WSL, no en `/mnt/c`, que es más
-   lento y donde no se aplican los permisos:
-   ```bash
-   cp -r /mnt/c/Proyectos/rustmule ~/rustmule && cd ~/rustmule
-   ```
-3. Comprueba el entorno (crea `.env` y las carpetas de datos con el dueño
-   correcto):
-   ```bash
-   bash scripts/wsl2-check.sh
-   ```
-4. Pon tu clave de ProtonVPN en `.env` y arranca: `docker compose up -d --build`.
-5. Abre <http://localhost:3000> en el navegador de Windows. WSL2 reenvía
-   `localhost` a Windows.
-
-Las descargas quedan en `\\wsl$\<tu-distro>\home\<usuario>\rustmule\data\downloads\incoming`,
-que se abre desde el Explorador.
-
-**Cómo comprobar que funciona:**
-
 ```bash
-docker compose logs gluetun | grep -iE "port forward|public ip"   # puerto e IP de la VPN
-docker compose exec backend cat /gluetun-state/forwarded_port      # el puerto que usa rustmule
+git clone https://github.com/circuncidador/rustmule.git && cd rustmule
+cp .env.example .env      # pon PROTONVPN_WIREGUARD_PRIVATE_KEY
+docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
 ```
 
-En la web, el escudo de la cabecera debe estar verde y **Seguridad** debe
-mostrar `tun0 activo` y el puerto asignado. Para probar el *kill switch*:
-`docker compose stop gluetun` y rustmule se queda sin red.
-
-**Si algo falla:**
-
-- La VPN conecta pero no pasa tráfico: pon `WIREGUARD_MTU=1280` en `.env`.
-- gluetun no arranca por `/dev/net/tun`: con Docker Engine en WSL, `sudo modprobe tun`.
-- LowID con la VPN: revisa que la configuración WireGuard de Proton se generó
-  con **NAT-PMP (Port Forwarding)** y que los logs de gluetun muestran un puerto.
-
-### Sin VPN en WSL2
-
-Tu IP real será visible. El router tiene que redirigir **34423/TCP** a tu PC, y
-desde ahí tiene que llegar al contenedor. Cómo se consigue depende de tu Docker
-(`docker info --format '{{.OperatingSystem}}'`):
-
-- **Docker Desktop:** publica el puerto directamente en Windows. Basta con la
-  redirección del router y con permitir Docker en el firewall de Windows cuando
-  lo pregunte.
-- **Docker Engine dentro de WSL**, con una de estas dos opciones:
-  - *Modo de red espejo* (Windows 11 22H2 o posterior): pon `networkingMode=mirrored`
-    en la sección `[wsl2]` de `%USERPROFILE%\.wslconfig`, ejecuta `wsl --shutdown` y
-    abre el puerto en el firewall de Hyper-V (PowerShell como administrador):
-    `New-NetFirewallHyperVRule -Name rustmule-tcp -DisplayName "rustmule TCP" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 34423`
-  - *portproxy* (modo NAT): `netsh interface portproxy add v4tov4 listenport=34423 listenaddress=0.0.0.0 connectport=34423 connectaddress=<IP de wsl hostname -I>`.
-    La IP de WSL cambia al reiniciar, así que habrá que repetirlo.
-
-```bash
-bash scripts/wsl2-check.sh --novpn
-docker compose -f docker-compose.novpn.yml up -d --build
-```
-
-### Acceso desde otros dispositivos con Tailscale (opcional)
-
-Está preparado pero apagado. Para activarlo:
-
-1. Crea una *auth key* en <https://login.tailscale.com/admin/settings/keys> y
-   ponla en `.env` como `TS_AUTHKEY`.
-2. `docker compose --profile tailscale up -d`
-3. La web queda en `https://rustmule.<tu-tailnet>.ts.net`, solo dentro de tu
-   red Tailscale y sin abrir ningún puerto.
-
-### Datos
-
-| Carpeta | Contenido |
-|---|---|
-| `data/config` | servidores, cola de descargas, `ipfilter.dat` opcional |
-| `data/downloads/incoming` | descargas terminadas y verificadas |
-| `data/downloads/temp` | descargas a medias (`<HASH>.part` + progreso) |
-
-> En Linux, si `./data` lo crea Docker como root, el contenedor (uid 1000) no
-> podrá escribir: `mkdir -p data/config data/downloads && sudo chown -R 1000:1000 data`.
+Abre <http://localhost:3000>. Sin VPN (tu IP será visible):
+`docker compose -f docker-compose.novpn.yml -f docker-compose.images.yml up -d`,
+con el puerto 34423/TCP abierto en el router. El detalle, en
+[docs/DOCKER.md](DOCKER.md).
 
 ## Imágenes precompiladas
 
@@ -400,7 +290,7 @@ escuchar fuera de `127.0.0.1` sin contraseña**.
   cargar para pedirla, pero, como la API, solo a direcciones locales o
   privadas (LAN, Tailscale). Desde una IP pública: 403.
 - Es HTTP sin cifrar dentro de tu red. Para salir de casa, usa
-  [Tailscale](#acceso-desde-otros-dispositivos-con-tailscale-opcional) en vez
+  [Tailscale](DOCKER.md#con-tailscale-desde-fuera-de-casa) en vez
   de abrir el puerto 18080 en el router.
 
 Lo mismo sirve con Docker: define `RUSTMULE_API_TOKEN` en el backend y publica
@@ -748,12 +638,17 @@ la API no sirve líneas.
 
 ### Variables de entorno
 
+Estos son los valores por defecto del programa. En Docker, la imagen y el
+compose cambian algunos (puertos, carpetas, VPN): la tabla para Docker, con
+más detalle y ejemplos, está en
+[docs/DOCKER.md](DOCKER.md#variables-de-entorno).
+
 
 | Variable | Por defecto | Qué hace |
 |---|---|---|
 | `RUSTMULE_NICK` | `rustmule` | Nick que ven servidores y clientes |
 | `RUSTMULE_TCP_PORT` | `4662` | Puerto de pares (HighID) |
-| `RUSTMULE_UDP_PORT` | `4672` | Reservado para Kad |
+| `RUSTMULE_UDP_PORT` | `4672` | Kad y búsqueda global (UDP) |
 | `RUSTMULE_API_ADDR` | `0.0.0.0:8080` (`127.0.0.1:18080` en escritorio) | Dónde escucha la API |
 | `RUSTMULE_CORS_ORIGIN` | — | Origen permitido si sirves el frontal en otro dominio (`*` para cualquiera) |
 | `RUSTMULE_API_TOKEN` | — | Contraseña: si se define, toda petición a la API debe llevarla (`Authorization: Bearer …` o `?token=`, admite codificación `%XX`). La app de Android pone una al azar; `rustmule para el movil.bat`, la que elijas |
