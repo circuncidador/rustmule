@@ -1,19 +1,49 @@
 import { useQuery } from '@tanstack/react-query'
 import { Clock, PhoneCall, Upload } from 'lucide-react'
 
+import { SortableHead } from '@/components/sortable-head'
 import { EmptyState, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, type UploadsView } from '@/lib/api'
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table'
+import { api, type QueuedUpload, type UploadInfo, type UploadsView } from '@/lib/api'
+import { useSort } from '@/lib/sort'
 import { useLive } from '@/lib/events'
 import { formatBytes, formatDuration, formatNumber, formatSpeed } from '@/lib/format'
+
+const NONE_ACTIVE: UploadInfo[] = []
+const NONE_QUEUED: QueuedUpload[] = []
 
 export function UploadsPage() {
   // The engine pushes changes; the interval keeps times and speeds moving.
   const uploads = useQuery({ queryKey: ['uploads'], queryFn: api.uploads, refetchInterval: 2000 })
   const { status } = useLive()
   const u = uploads.data
+  const active = useSort(
+    'subiendo',
+    u?.active ?? NONE_ACTIVE,
+    {
+      peer: (a) => a.peer,
+      file: (a) => a.fileName,
+      state: (a) => a.state,
+      sent: (a) => a.sent,
+      speed: (a) => a.speed,
+      time: (a) => a.seconds,
+    },
+    null,
+  )
+  const queue = useSort(
+    'cola-de-subida',
+    u?.queue ?? NONE_QUEUED,
+    {
+      rank: (q) => q.rank,
+      peer: (q) => q.peer,
+      file: (q) => q.fileName,
+      waiting: (q) => q.waiting,
+      reachable: (q) => (q.reachable ? 1 : 0),
+    },
+    null,
+  )
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -38,16 +68,16 @@ export function UploadsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-4">Cliente</TableHead>
-                <TableHead>Archivo</TableHead>
-                <TableHead>Estado</TableHead>
-                <TableHead className="text-right">Enviado</TableHead>
-                <TableHead className="text-right">Velocidad</TableHead>
-                <TableHead className="pr-4 text-right">Tiempo</TableHead>
+                <SortableHead column="peer" sort={active.sort} onSort={active.toggle} className="pl-4">Cliente</SortableHead>
+                <SortableHead column="file" sort={active.sort} onSort={active.toggle}>Archivo</SortableHead>
+                <SortableHead column="state" sort={active.sort} onSort={active.toggle}>Estado</SortableHead>
+                <SortableHead column="sent" sort={active.sort} onSort={active.toggle} align="right" className="text-right">Enviado</SortableHead>
+                <SortableHead column="speed" sort={active.sort} onSort={active.toggle} align="right" className="text-right">Velocidad</SortableHead>
+                <SortableHead column="time" sort={active.sort} onSort={active.toggle} align="right" className="pr-4 text-right">Tiempo</SortableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {u.active.map((a) => (
+              {active.sorted.map((a) => (
                 <TableRow key={a.id}>
                   <TableCell className="max-w-[12rem] truncate pl-4 font-medium" title={a.peer}>
                     {a.peer}
@@ -90,15 +120,15 @@ export function UploadsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-0 pl-4">#</TableHead>
-                <TableHead>Cliente</TableHead>
-                <TableHead>Archivo</TableHead>
-                <TableHead className="text-right">Esperando</TableHead>
-                <TableHead className="pr-4">Aviso</TableHead>
+                <SortableHead column="rank" sort={queue.sort} onSort={queue.toggle} className="w-0 pl-4">#</SortableHead>
+                <SortableHead column="peer" sort={queue.sort} onSort={queue.toggle}>Cliente</SortableHead>
+                <SortableHead column="file" sort={queue.sort} onSort={queue.toggle}>Archivo</SortableHead>
+                <SortableHead column="waiting" sort={queue.sort} onSort={queue.toggle} align="right" className="text-right">Esperando</SortableHead>
+                <SortableHead column="reachable" sort={queue.sort} onSort={queue.toggle} className="pr-4">Aviso</SortableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {u.queue.map((q) => (
+              {queue.sorted.map((q) => (
                 <TableRow key={`${q.rank}-${q.fileHash}-${q.peer}`}>
                   <TableCell className="tabular text-muted-foreground pl-4">{q.rank}</TableCell>
                   <TableCell className="max-w-[12rem] truncate font-medium" title={q.peer}>

@@ -22,6 +22,7 @@ import { onRowDoubleClick, useFileOpener, type FileOpener } from '@/lib/open-fil
 import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
 import { forEach, useSelection, type Selection } from '@/lib/selection'
 
+import { SortableHead } from '@/components/sortable-head'
 import { EmptyState, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -43,6 +44,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { api, type DownloadInfo, type DownloadState } from '@/lib/api'
+import { useSort } from '@/lib/sort'
 import { formatBytes, formatSpeed } from '@/lib/format'
 import { copyText, toastError } from '@/lib/mutations'
 import { cn } from '@/lib/utils'
@@ -110,6 +112,19 @@ export function TransfersPage() {
   const downloads = useQuery({ queryKey: ['downloads'], queryFn: api.downloads })
   const list = downloads.data ?? []
   const sel = useSelection(list, byHash)
+  const { sorted, sort, toggle } = useSort(
+    'transferencias',
+    list,
+    {
+      name: (d) => d.name,
+      size: (d) => d.size,
+      progress: (d) => (d.size > 0 ? d.transferred / d.size : 0),
+      speed: (d) => d.speed,
+      sources: (d) => d.activeSources * 100000 + d.sources,
+      state: (d) => STATE_LABEL[d.state].label,
+    },
+    null,
+  )
   const opener = useFileOpener()
   const [commentsFor, setCommentsFor] = useState<CommentTarget | null>(null)
   const completed = list.filter((d) => d.state === 'complete').length
@@ -198,19 +213,17 @@ export function TransfersPage() {
                 <TableHead className="w-0 pl-4">
                   <SelectAll sel={sel} />
                 </TableHead>
-                <TableHead>Nombre</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">Tamaño</TableHead>
-                <TableHead className="hidden w-56 sm:table-cell">Progreso</TableHead>
-                <TableHead className="hidden text-right md:table-cell">Velocidad</TableHead>
-                <TableHead className="hidden md:table-cell" title="Conectadas / conocidas">
-                  Fuentes
-                </TableHead>
-                <TableHead className="hidden sm:table-cell">Estado</TableHead>
+                <SortableHead column="name" sort={sort} onSort={toggle}>Nombre</SortableHead>
+                <SortableHead column="size" sort={sort} onSort={toggle} align="right" className="hidden text-right sm:table-cell">Tamaño</SortableHead>
+                <SortableHead column="progress" sort={sort} onSort={toggle} className="hidden w-56 sm:table-cell">Progreso</SortableHead>
+                <SortableHead column="speed" sort={sort} onSort={toggle} align="right" className="hidden text-right md:table-cell">Velocidad</SortableHead>
+                <SortableHead column="sources" sort={sort} onSort={toggle} className="hidden md:table-cell">Fuentes</SortableHead>
+                <SortableHead column="state" sort={sort} onSort={toggle} className="hidden sm:table-cell">Estado</SortableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {list.map((d) => (
+              {sorted.map((d) => (
                 <DownloadRow key={d.hash} d={d} sel={sel} opener={opener} onComments={() => setCommentsFor(d)} />
               ))}
             </TableBody>

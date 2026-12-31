@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, FileUp, Loader2, Lock, MessageSquare, Plug, Plus, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { SortableHead } from '@/components/sortable-head'
 import { EmptyState, PageHeader } from '@/components/page'
 import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
 import { forEach, useSelection, type Selection } from '@/lib/selection'
@@ -29,6 +30,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { api, type ServerInfo } from '@/lib/api'
+import { useSort } from '@/lib/sort'
 import { useLive } from '@/lib/events'
 import { formatNumber, formatTime } from '@/lib/format'
 import { toastError } from '@/lib/mutations'
@@ -70,12 +72,21 @@ export function ServersPage() {
     </Button>
   )
 
-  const list = useMemo(
-    () =>
-      [...(servers.data ?? [])].sort((a, b) => (b.users ?? -1) - (a.users ?? -1) || a.id.localeCompare(b.id)),
-    [servers.data],
-  )
+  const list = useMemo(() => servers.data ?? [], [servers.data])
   const sel = useSelection(list, byId)
+  const { sorted, sort, toggle } = useSort(
+    'servidores',
+    list,
+    {
+      name: (s) => s.name ?? s.host,
+      address: (s) => `${s.host}:${s.port}`,
+      users: (s) => s.users,
+      files: (s) => s.files,
+      failures: (s) => s.failures,
+      obfuscation: (s) => (s.obfuscationPort ? 1 : 0),
+    },
+    { key: 'users', desc: true },
+  )
   const removeMany = useMutation({
     mutationFn: (ids: string[]) => forEach(ids, (id) => api.removeServer(id)),
     onSuccess: (r) => {
@@ -147,17 +158,17 @@ export function ServersPage() {
                 <TableHead className="w-0 pl-4">
                   <SelectAll sel={sel} />
                 </TableHead>
-                <TableHead>Nombre</TableHead>
-                <TableHead>Dirección</TableHead>
-                <TableHead className="text-right">Usuarios</TableHead>
-                <TableHead className="text-right">Archivos</TableHead>
-                <TableHead className="text-right">Fallos</TableHead>
-                <TableHead>Cifrado</TableHead>
+                <SortableHead column="name" sort={sort} onSort={toggle}>Nombre</SortableHead>
+                <SortableHead column="address" sort={sort} onSort={toggle}>Dirección</SortableHead>
+                <SortableHead column="users" sort={sort} onSort={toggle} align="right" className="text-right">Usuarios</SortableHead>
+                <SortableHead column="files" sort={sort} onSort={toggle} align="right" className="text-right">Archivos</SortableHead>
+                <SortableHead column="failures" sort={sort} onSort={toggle} align="right" className="text-right">Fallos</SortableHead>
+                <SortableHead column="obfuscation" sort={sort} onSort={toggle}>Cifrado</SortableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {list.map((s) => (
+              {sorted.map((s) => (
                 <ServerRow
                   key={s.id}
                   server={s}

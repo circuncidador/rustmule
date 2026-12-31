@@ -4,6 +4,7 @@ import { Copy, FolderOpen, Loader2, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { CommentButton, CommentsDialog, type CommentTarget } from '@/components/comments'
+import { SortableHead } from '@/components/sortable-head'
 import { EmptyState, PageHeader } from '@/components/page'
 import { BulkBar, Checkbox, SelectAll } from '@/components/selection'
 import { useSelection } from '@/lib/selection'
@@ -28,6 +29,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { api, type SharedFileInfo } from '@/lib/api'
+import { useSort } from '@/lib/sort'
 import { useLive } from '@/lib/events'
 import { formatBytes } from '@/lib/format'
 import { copyText, toastError } from '@/lib/mutations'
@@ -51,6 +53,12 @@ export function SharedPage() {
     return (shared.data ?? []).filter((s) => !f || s.name.toLowerCase().includes(f))
   }, [shared.data, filter])
   const sel = useSelection(list, byHash)
+  const { sorted, sort, toggle } = useSort(
+    'compartidos',
+    list,
+    { name: (f) => f.name, size: (f) => f.size, uploaded: (f) => f.uploaded, hash: (f) => f.hash },
+    { key: 'name', desc: false },
+  )
   const total = (shared.data ?? []).reduce((s, f) => s + f.size, 0)
   const hashing = status?.hashing
 
@@ -108,15 +116,15 @@ export function SharedPage() {
                 <TableHead className="w-0 pl-4">
                   <SelectAll sel={sel} />
                 </TableHead>
-                <TableHead>Nombre</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">Tamaño</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">Subido</TableHead>
-                <TableHead className="hidden lg:table-cell">Hash eD2k</TableHead>
+                <SortableHead column="name" sort={sort} onSort={toggle}>Nombre</SortableHead>
+                <SortableHead column="size" sort={sort} onSort={toggle} align="right" className="hidden text-right sm:table-cell">Tamaño</SortableHead>
+                <SortableHead column="uploaded" sort={sort} onSort={toggle} align="right" className="hidden text-right sm:table-cell">Subido</SortableHead>
+                <SortableHead column="hash" sort={sort} onSort={toggle} className="hidden lg:table-cell">Hash eD2k</SortableHead>
                 <TableHead className="w-0 pr-4" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {list.map((f) => (
+              {sorted.map((f) => (
                 <TableRow key={f.hash} data-state={sel.isSelected(f.hash) ? 'selected' : undefined}>
                   <TableCell className="pl-4">
                     <Checkbox

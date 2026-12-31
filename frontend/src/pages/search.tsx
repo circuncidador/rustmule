@@ -1,9 +1,10 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, Check, Copy, Download, FileText, Loader2, MessageSquare, Search, X } from 'lucide-react'
+import { Check, Copy, Download, FileText, Loader2, MessageSquare, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { CommentsDialog, RatingBadge } from '@/components/comments'
+import { SortableHead } from '@/components/sortable-head'
 import { EmptyState, PageHeader, SourcesBar } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,6 +32,7 @@ import { useIsConnected, useLive } from '@/lib/events'
 import { fileTypeLabel, formatBytes, formatDuration } from '@/lib/format'
 import { copyText, toastError } from '@/lib/mutations'
 import { useSearchTabs } from '@/lib/search-tabs'
+import { useSort } from '@/lib/sort'
 import { cn } from '@/lib/utils'
 
 const TYPES: { value: FileType | 'any'; label: string }[] = [
@@ -273,12 +275,9 @@ function LinkForm() {
   )
 }
 
-type SortKey = 'name' | 'size' | 'sources' | 'type'
-
 function SearchResults({ id }: { id: number }) {
   const queryClient = useQueryClient()
   const search = useQuery({ queryKey: ['search', id], queryFn: () => api.getSearch(id), retry: false })
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'sources', desc: true })
   const [filter, setFilter] = useState('')
   const [infoFor, setInfoFor] = useState<SearchEntry | null>(null)
 
@@ -292,23 +291,21 @@ function SearchResults({ id }: { id: number }) {
   })
   const more = useMutation({ mutationFn: () => api.searchMore(id), onError: toastError })
 
-  const rows = useMemo(() => {
+  const filtered = useMemo(() => {
     const f = filter.trim().toLowerCase()
-    const list = (search.data?.results ?? []).filter((r) => !f || r.name.toLowerCase().includes(f))
-    const dir = sort.desc ? -1 : 1
-    return [...list].sort((a, b) => {
-      switch (sort.key) {
-        case 'name':
-          return dir * a.name.localeCompare(b.name)
-        case 'size':
-          return dir * (a.size - b.size)
-        case 'type':
-          return dir * (a.fileType ?? '').localeCompare(b.fileType ?? '')
-        default:
-          return dir * (a.sources - b.sources)
-      }
-    })
-  }, [search.data, sort, filter])
+    return (search.data?.results ?? []).filter((r) => !f || r.name.toLowerCase().includes(f))
+  }, [search.data, filter])
+  const { sorted: rows, sort, toggle } = useSort(
+    'busqueda',
+    filtered,
+    {
+      name: (r) => r.name,
+      size: (r) => r.size,
+      sources: (r) => r.sources,
+      type: (r) => fileTypeLabel(r.fileType),
+    },
+    { key: 'sources', desc: true },
+  )
 
   if (search.isError) {
     return (
@@ -323,22 +320,6 @@ function SearchResults({ id }: { id: number }) {
   const running = search.data?.state === 'running' || search.isLoading
   const total = search.data?.results.length ?? 0
 
-  const head = (key: SortKey, label: string, className?: string) => (
-    <TableHead className={className}>
-      <button
-        type="button"
-        className="hover:text-foreground inline-flex items-center gap-1"
-        onClick={() =>
-          setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: key !== 'name' }))
-        }
-      >
-        {label}
-        {sort.key === key ? (
-          <ArrowDown className={cn('size-3 transition-transform', !sort.desc && 'rotate-180')} />
-        ) : null}
-      </button>
-    </TableHead>
-  )
 
   return (
     <Card className="gap-0 py-0">
@@ -396,10 +377,18 @@ function SearchResults({ id }: { id: number }) {
         <Table>
           <TableHeader>
             <TableRow>
-              {head('name', 'Nombre', 'pl-4')}
-              {head('size', 'Tamaño', 'hidden text-right sm:table-cell')}
-              {head('sources', 'Fuentes', 'hidden sm:table-cell')}
-              {head('type', 'Tipo', 'hidden md:table-cell')}
+              <SortableHead column="name" sort={sort} onSort={toggle} className="pl-4">
+                Nombre
+              </SortableHead>
+              <SortableHead column="size" sort={sort} onSort={toggle} align="right" className="hidden text-right sm:table-cell">
+                Tamaño
+              </SortableHead>
+              <SortableHead column="sources" sort={sort} onSort={toggle} className="hidden sm:table-cell">
+                Fuentes
+              </SortableHead>
+              <SortableHead column="type" sort={sort} onSort={toggle} className="hidden md:table-cell">
+                Tipo
+              </SortableHead>
               <TableHead className="w-0 pr-4" />
             </TableRow>
           </TableHeader>
@@ -408,9 +397,17 @@ function SearchResults({ id }: { id: number }) {
               <TableRow key={r.hash}>
                 <TableCell className="max-w-[48vw] pl-4 sm:max-w-[28rem]">
                   <div className="flex flex-wrap items-center gap-x-2 sm:flex-nowrap">
-                    <span className="truncate font-medium" title={r.name}>
+                    <span
+                      className={cn('truncate font-medium', r.downloaded && 'text-destructive')}
+                      title={r.downloaded ? `${r.name} · Ya lo descargaste (está en el Histórico)` : r.name}
+                    >
                       {r.name}
                     </span>
+                    {r.downloaded ? (
+                      <Badge variant="outline" className="border-destructive/50 text-destructive shrink-0">
+                        Ya bajado
+                      </Badge>
+                    ) : null}
                     {r.rating ? <RatingBadge rating={r.rating} className="shrink-0" /> : null}
                   </div>
                   <MediaInfo entry={r} />
